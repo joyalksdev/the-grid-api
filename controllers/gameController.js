@@ -85,17 +85,19 @@ function buildGamePayload(body) {
 
   const supportedModes = parseArray(body.supportedModes);
   if (supportedModes !== undefined) {
-    const invalid = supportedModes.filter((m) => !GAME_MODES.includes(m));
+    const normalizedModes = supportedModes.map((m) => (m === 'GTA6_Launch' ? 'GTA 6' : m));
+    const invalid = normalizedModes.filter((m) => !GAME_MODES.includes(m));
     if (invalid.length) return { error: `Invalid mode(s): ${invalid.join(', ')}` };
-    if (!supportedModes.length) return { error: 'Select at least one supported mode' };
-    data.supportedModes = [...new Set(supportedModes)];
+    if (!normalizedModes.length) return { error: 'Select at least one supported mode' };
+    data.supportedModes = [...new Set(normalizedModes)];
   }
 
   if (body.recommendedMode !== undefined && body.recommendedMode !== '') {
-    if (!GAME_MODES.includes(body.recommendedMode)) {
+    const normalizedRec = body.recommendedMode === 'GTA6_Launch' ? 'GTA 6' : body.recommendedMode;
+    if (!GAME_MODES.includes(normalizedRec)) {
       return { error: 'Invalid recommended mode' };
     }
-    data.recommendedMode = body.recommendedMode;
+    data.recommendedMode = normalizedRec;
   }
 
   const minPlayers = parseNumber(body.minPlayers);

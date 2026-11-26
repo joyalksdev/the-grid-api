@@ -48,10 +48,15 @@ const createPaymentOrder = async (req, res) => {
     const normalizedStartTime = to24HourTime(startTime);
     const durNum = Number(duration) || 60;
 
-    if (mode === 'GTA6_Launch' && durNum === 15) {
+    const resolvedMode =
+      mode === 'GTA6_Launch' || mode === 'GTA6' || mode === 'GTA 6'
+        ? 'GTA 6'
+        : mode || 'Single';
+
+    if (resolvedMode === 'GTA 6' && durNum === 15) {
       return res.status(400).json({
         error:
-          'GTA 6 Launch Special is available in 30-minute and 60-minute sessions.',
+          'GTA 6 is available in 30-minute and 60-minute sessions.',
       });
     }
 
@@ -106,7 +111,7 @@ const createPaymentOrder = async (req, res) => {
       });
     }
 
-    const breakdown = await calculateBookingBreakdown(mode, durNum, false);
+    const breakdown = await calculateBookingBreakdown(resolvedMode, durNum, false);
     const bookingCode = `GRID-${Math.floor(100000 + Math.random() * 900000)}`;
     const ticketToken = crypto.randomBytes(24).toString('hex');
     const orderId = `CF_${bookingCode.replace('-', '_')}_${Date.now()}`;
@@ -114,7 +119,7 @@ const createPaymentOrder = async (req, res) => {
     const gamesArray =
       Array.isArray(selectedGames) && selectedGames.length > 0
         ? selectedGames
-        : mode === 'GTA6_Launch'
+        : resolvedMode === 'GTA 6'
         ? ['Grand Theft Auto VI']
         : ['Lounge Session'];
 
@@ -131,7 +136,7 @@ const createPaymentOrder = async (req, res) => {
       customerName: customer.name || cleanName,
       customerPhone: formattedPhone,
       returnUrl: finalReturnUrl,
-      orderNote: `${bookingCode} | ${targetScreen.name} (${mode}) | Base: ₹${breakdown.baseAmount} + GST: ₹${breakdown.taxAmount} + Fee: ₹${breakdown.convenienceFee} = ₹${breakdown.totalAmount}`,
+      orderNote: `${bookingCode} | ${targetScreen.name} (${resolvedMode}) | Base: ₹${breakdown.baseAmount} + GST: ₹${breakdown.taxAmount} + Fee: ₹${breakdown.convenienceFee} = ₹${breakdown.totalAmount}`,
     });
 
     const booking = await Booking.create({
@@ -142,7 +147,7 @@ const createPaymentOrder = async (req, res) => {
       phoneNumber: formattedPhone,
       screen: targetScreen._id,
       station: targetScreen.name,
-      mode,
+      mode: resolvedMode,
       date,
       startTime: normalizedStartTime,
       duration: durNum,

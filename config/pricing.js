@@ -20,15 +20,31 @@ const DEFAULT_PRICING_MATRIX = {
     sessions: { 15: 90, 30: 170, 60: 290 },
     extensions: { 15: 80, 30: 150, 60: 260 }
   },
-  GTA6_Launch: {
+  'GTA 6': {
     sessions: { 30: 150, 60: 250 },
     extensions: { 30: 130, 60: 230 }
   }
 };
 
+function isGta6Mode(mode) {
+  if (!mode) return false;
+  const s = String(mode).trim();
+  return s === 'GTA 6' || s === 'GTA6_Launch' || s === 'GTA6' || /^gta\s*(6|vi)/i.test(s);
+}
+
+function normalizeModeName(mode) {
+  if (!mode) return 'Single';
+  if (isGta6Mode(mode)) return 'GTA 6';
+  return String(mode).trim();
+}
+
 const calculateSessionCost = (mode, duration, isExtension = false, activeMatrix = DEFAULT_PRICING_MATRIX) => {
   const category = isExtension ? 'extensions' : 'sessions';
-  const modePricing = activeMatrix[mode];
+  const normalized = normalizeModeName(mode);
+  const modePricing =
+    activeMatrix[normalized] ||
+    activeMatrix[mode] ||
+    (isGta6Mode(mode) ? activeMatrix['GTA 6'] || activeMatrix.GTA6_Launch : null);
 
   if (!modePricing || !modePricing[category] || !modePricing[category][duration]) {
     return 0;
@@ -37,10 +53,10 @@ const calculateSessionCost = (mode, duration, isExtension = false, activeMatrix 
   return modePricing[category][duration];
 };
 
-const getAvailableDurations = (mode) => [15, 30, 60];
+const getAvailableDurations = (mode) => (isGta6Mode(mode) ? [30, 60] : [15, 30, 60]);
 
 const getPlayersCount = (mode) => {
-  if (mode === 'SimDrive' || mode === 'Single') return 1;
+  if (mode === 'SimDrive' || mode === 'Single' || isGta6Mode(mode)) return 1;
   if (mode === 'Dual') return 2;
   if (mode === 'Triple') return 3;
   if (mode === 'Big') return 4;
@@ -49,6 +65,8 @@ const getPlayersCount = (mode) => {
 
 module.exports = {
   DEFAULT_PRICING_MATRIX,
+  isGta6Mode,
+  normalizeModeName,
   calculateSessionCost,
   getAvailableDurations,
   getPlayersCount

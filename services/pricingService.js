@@ -1,5 +1,6 @@
 // backend/services/pricingService.js
 const PricingConfig = require('../models/PricingConfig');
+const { isGta6Mode, normalizeModeName } = require('../config/pricing');
 
 const DEFAULT_MATRIX = {
   Single: {
@@ -22,7 +23,7 @@ const DEFAULT_MATRIX = {
     sessions: { 15: 90, 30: 170, 60: 290 },
     extensions: { 15: 80, 30: 150, 60: 260 }
   },
-  GTA6_Launch: {
+  'GTA 6': {
     sessions: { 30: 150, 60: 250 },
     extensions: { 30: 130, 60: 230 }
   }
@@ -30,20 +31,45 @@ const DEFAULT_MATRIX = {
 
 /**
  * Retrieves the active pricing configuration, seeding defaults if none exist.
+ * Seamlessly migrates any saved `GTA6_Launch` rates into `'GTA 6'` while keeping backward compatibility.
  */
 async function getActivePricingConfig() {
   let config = await PricingConfig.findOne().sort({ updatedAt: -1 });
   if (!config) {
     config = await PricingConfig.create({ matrix: DEFAULT_MATRIX, offers: [] });
-  } else if (!config.matrix?.GTA6_Launch?.sessions || !config.matrix?.GTA6_Launch?.extensions) {
+    return config;
+  }
+
+  const rawMatrix = config.matrix
+    ? config.matrix.toObject
+      ? config.matrix.toObject()
+      : { ...config.matrix }
+    : {};
+
+  let needsSave = false;
+
+  if (rawMatrix.GTA6_Launch) {
+    if (!rawMatrix['GTA 6'] || !rawMatrix['GTA 6'].sessions) {
+      rawMatrix['GTA 6'] = rawMatrix.GTA6_Launch;
+    }
+    delete rawMatrix.GTA6_Launch;
+    needsSave = true;
+  }
+
+  if (!rawMatrix['GTA 6']?.sessions || !rawMatrix['GTA 6']?.extensions) {
+    rawMatrix['GTA 6'] = DEFAULT_MATRIX['GTA 6'];
+    needsSave = true;
+  }
+
+  if (needsSave) {
     config.matrix = {
       ...DEFAULT_MATRIX,
-      ...(config.matrix ? (config.matrix.toObject ? config.matrix.toObject() : config.matrix) : {}),
-      GTA6_Launch: DEFAULT_MATRIX.GTA6_Launch,
+      ...rawMatrix,
     };
     config.markModified('matrix');
     await config.save();
   }
+
   return config;
 }
 
@@ -53,8 +79,14 @@ async function getActivePricingConfig() {
 function isOfferValid(offer, mode) {
   if (!offer.isActive) return false;
 
+  const normalizedMode = normalizeModeName(mode);
+
   if (offer.applicableModes && offer.applicableModes.length > 0) {
-    if (!offer.applicableModes.includes(mode)) return false;
+    const matchesMode =
+      offer.applicableModes.includes(mode) ||
+      offer.applicableModes.includes(normalizedMode) ||
+      (isGta6Mode(mode) && offer.applicableModes.includes('GTA6_Launch'));
+    if (!matchesMode) return false;
   }
 
   const now = new Date();
@@ -78,12 +110,19 @@ function isOfferValid(offer, mode) {
 
 /**
  * Calculates session cost dynamically using DB matrix and applying any valid automated offers.
+ * Supports both `'GTA 6'` and legacy `'GTA6_Launch'`.
  */
 async function calculateSessionCost(mode, duration, isExtension = false) {
   const config = await getActivePricingConfig();
   const category = isExtension ? 'extensions' : 'sessions';
-  
-  const modePricing = config.matrix?.[mode];
+  const normalizedMode = normalizeModeName(mode);
+
+  const modePricing =
+    config.matrix?.[normalizedMode] ||
+    config.matrix?.[mode] ||
+    (isGta6Mode(mode) ? config.matrix?.['GTA 6'] || config.matrix?.GTA6_Launch : null) ||
+    DEFAULT_MATRIX[normalizedMode];
+
   if (!modePricing || !modePricing[category] || !modePricing[category][duration]) {
     return 0;
   }
@@ -91,7 +130,7 @@ async function calculateSessionCost(mode, duration, isExtension = false) {
   let basePrice = modePricing[category][duration];
 
   // Evaluate active offers
-  const activeOffers = (config.offers || []).filter((offer) => isOfferValid(offer, mode));
+  const activeOffers = (config.offers || []).filter((offer) => isOfferValid(offer, normalizedMode));
 
   let finalPrice = basePrice;
   for (const offer of activeOffers) {
@@ -107,7 +146,7 @@ async function calculateSessionCost(mode, duration, isExtension = false) {
 }
 
 function getPlayersCount(mode) {
-  if (mode === 'SimDrive' || mode === 'Single') return 1;
+  if (mode === 'SimDrive' || mode === 'Single' || isGta6Mode(mode)) return 1;
   if (mode === 'Dual') return 2;
   if (mode === 'Triple') return 3;
   if (mode === 'Big') return 4;

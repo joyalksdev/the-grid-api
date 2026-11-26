@@ -367,7 +367,9 @@ async function sendTicketViaFast2SMS({
   const finalScreenLabel = screenLabel || station || 'Screen 1';
   const finalAmount = totalAmount !== undefined ? totalAmount : price;
   const cleanMode =
-    mode === 'GTA6_Launch' ? 'GTA VI Launch' : mode || 'Single';
+    mode === 'GTA6_Launch' || mode === 'GTA6' || mode === 'GTA 6'
+      ? 'GTA 6'
+      : mode || 'Single';
   const modeAndDuration = `${cleanMode} · ${duration} Mins`;
   const dateAndTime = `${date} · ${slot}`;
 

@@ -202,10 +202,15 @@ const createPublicBooking = async (req, res) => {
     const normalizedStartTime = to24HourTime(startTime);
     const durNum = Number(duration) || 60;
 
-    if (mode === 'GTA6_Launch' && durNum === 15) {
+    const resolvedMode =
+      mode === 'GTA6_Launch' || mode === 'GTA6' || mode === 'GTA 6'
+        ? 'GTA 6'
+        : mode || 'Single';
+
+    if (resolvedMode === 'GTA 6' && durNum === 15) {
       return res.status(400).json({
         error:
-          'GTA 6 Launch Special is available in 30-minute and 60-minute sessions.',
+          'GTA 6 is available in 30-minute and 60-minute sessions.',
       });
     }
 
@@ -249,13 +254,13 @@ const createPublicBooking = async (req, res) => {
       });
     }
 
-    const breakdown = await calculateBookingBreakdown(mode, durNum, false);
+    const breakdown = await calculateBookingBreakdown(resolvedMode, durNum, false);
     const bookingCode = `GRID-${Math.floor(100000 + Math.random() * 900000)}`;
     const ticketToken = crypto.randomBytes(24).toString('hex');
     const gamesArray =
       Array.isArray(selectedGames) && selectedGames.length > 0
         ? selectedGames
-        : mode === 'GTA6_Launch'
+        : resolvedMode === 'GTA 6'
         ? ['Grand Theft Auto VI']
         : ['Lounge Session'];
 
@@ -267,7 +272,7 @@ const createPublicBooking = async (req, res) => {
       phoneNumber: cleanPhone,
       screen: targetScreen._id,
       station: targetScreen.name,
-      mode,
+      mode: resolvedMode,
       date,
       startTime: normalizedStartTime,
       duration: durNum,
@@ -329,10 +334,69 @@ const getPublicTicket = async (req, res) => {
   }
 };
 
+// @desc    Get live sanitized screen status (privacy-safe: no customer PII or revenue exposed)
+// @route   GET /api/public/screens-status
+const getPublicScreensStatus = async (req, res) => {
+  try {
+    const screens = await ensureScreensExist();
+    const now = Date.now();
+
+    const sanitizedScreens = screens.map((s) => {
+      const code = toScreenCode(s);
+      const isOccupied = s.status === 'occupied' && Boolean(s.activeSession);
+      let activeSession = null;
+
+      if (isOccupied && s.activeSession) {
+        const endMs = s.activeSession.endTime
+          ? new Date(s.activeSession.endTime).getTime()
+          : 0;
+        const remainingMins =
+          endMs > now ? Math.max(1, Math.ceil((endMs - now) / 60000)) : 0;
+
+        activeSession = {
+          mode: s.activeSession.mode || 'Single',
+          playersCount: Number(s.activeSession.playersCount || 1),
+          duration: Number(s.activeSession.duration || 60),
+          startTime: s.activeSession.startTime || null,
+          endTime: s.activeSession.endTime || null,
+          remainingMins,
+        };
+      }
+
+      return {
+        screenId: s.screenId,
+        code,
+        name: s.name,
+        type: s.type,
+        status: isOccupied ? 'occupied' : 'available',
+        activeSession,
+      };
+    });
+
+    const availableCount = sanitizedScreens.filter(
+      (s) => s.status === 'available'
+    ).length;
+
+    res.json({
+      timestamp: new Date().toISOString(),
+      summary: {
+        total: sanitizedScreens.length,
+        available: availableCount,
+        occupied: sanitizedScreens.length - availableCount,
+      },
+      screens: sanitizedScreens,
+    });
+  } catch (error) {
+    console.error('Public screens status error:', error);
+    res.status(500).json({ error: 'Failed to load live screen status' });
+  }
+};
+
 module.exports = {
   getPublicConfig,
   getPublicAvailability,
   calculatePublicPrice,
   createPublicBooking,
   getPublicTicket,
+  getPublicScreensStatus,
 };

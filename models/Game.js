@@ -1,7 +1,7 @@
 // backend/models/Game.js
 const mongoose = require('mongoose');
 
-const GAME_MODES = ['Single', 'Dual', 'Triple', 'Big', 'SimDrive', 'GTA6_Launch'];
+const GAME_MODES = ['Single', 'Dual', 'Triple', 'Big', 'SimDrive', 'GTA 6', 'GTA6_Launch'];
 const GAME_PLATFORMS = ['PS5', 'SimDrive', 'PC'];
 
 const imageSchema = new mongoose.Schema(

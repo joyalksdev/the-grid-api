@@ -20,7 +20,15 @@ const updatePricingMatrix = async (req, res, next) => {
     }
 
     let config = await getActivePricingConfig();
-    config.matrix = matrix;
+    const cleanedMatrix = { ...matrix };
+    if (cleanedMatrix.GTA6_Launch) {
+      if (!cleanedMatrix['GTA 6']) {
+        cleanedMatrix['GTA 6'] = cleanedMatrix.GTA6_Launch;
+      }
+      delete cleanedMatrix.GTA6_Launch;
+    }
+    config.matrix = cleanedMatrix;
+    config.markModified('matrix');
     config.updatedBy = req.user?._id;
     await config.save();
 

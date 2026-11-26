@@ -1,6 +1,7 @@
 // controllers/taskController.js
 const Task = require('../models/Task');
 const { getIO } = require('../socket');
+const { ensureDailyTaskRollover } = require('../jobs/taskScheduler');
 
 /**
  * @desc    Get all tasks with optional status, taskType, & priority filtering
@@ -8,6 +9,9 @@ const { getIO } = require('../socket');
  */
 const getTasks = async (req, res, next) => {
   try {
+    // Lazily ensure daily tasks completed before today's IST midnight (or >24h ago) are rolled over
+    await ensureDailyTaskRollover().catch(() => {});
+
     const { status, taskType, priority } = req.query;
     const query = {};
 
@@ -16,9 +20,9 @@ const getTasks = async (req, res, next) => {
     if (priority && priority !== 'all') query.priority = priority;
 
     const tasks = await Task.find(query)
-      .populate('assignedTo', 'name email avatar role status isActive')
-      .populate('createdBy', 'name role')
-      .populate('completedBy', 'name role')
+      .populate('assignedTo', 'name username email photoUrl role status isActive')
+      .populate('createdBy', 'name username role')
+      .populate('completedBy', 'name username role')
       .sort({ orderIndex: 1, createdAt: -1 })
       .lean();
 
@@ -48,11 +52,10 @@ const createTask = async (req, res, next) => {
     });
 
     const populatedTask = await Task.findById(newTask._id)
-      .populate('assignedTo', 'name email avatar role status isActive')
-      .populate('createdBy', 'name role')
+      .populate('assignedTo', 'name username email photoUrl role status isActive')
+      .populate('createdBy', 'name username role')
       .lean();
 
-    // Instant Socket Broadcast
     getIO().emit('task_created', populatedTask);
 
     res.status(201).json(populatedTask);
@@ -76,6 +79,7 @@ const updateTaskStatus = async (req, res, next) => {
     if (status === 'completed' || status === 'verified') {
       updateData.completedBy = req.user._id;
       updateData.completedAt = new Date();
+      updateData.isOverdue = false;
     } else if (status === 'pending' || status === 'in_progress') {
       updateData.completedBy = null;
       updateData.completedAt = null;
@@ -85,16 +89,15 @@ const updateTaskStatus = async (req, res, next) => {
       new: true,
       runValidators: true,
     })
-      .populate('assignedTo', 'name email avatar role status isActive')
-      .populate('createdBy', 'name role')
-      .populate('completedBy', 'name role')
+      .populate('assignedTo', 'name username email photoUrl role status isActive')
+      .populate('createdBy', 'name username role')
+      .populate('completedBy', 'name username role')
       .lean();
 
     if (!updatedTask) {
       return res.status(404).json({ error: 'Task not found' });
     }
 
-    // Instant Socket Broadcast
     getIO().emit('task_status_changed', updatedTask);
 
     res.json(updatedTask);
@@ -125,9 +128,9 @@ const updateTask = async (req, res, next) => {
       },
       { new: true, runValidators: true }
     )
-      .populate('assignedTo', 'name email avatar role status isActive')
-      .populate('createdBy', 'name role')
-      .populate('completedBy', 'name role')
+      .populate('assignedTo', 'name username email photoUrl role status isActive')
+      .populate('createdBy', 'name username role')
+      .populate('completedBy', 'name username role')
       .lean();
 
     if (!updatedTask) {
@@ -163,10 +166,45 @@ const deleteTask = async (req, res, next) => {
   }
 };
 
+/**
+ * @desc    Manually reset all completed daily tasks back to pending
+ * @route   POST /api/tasks/reset-daily
+ */
+const resetDailyTasks = async (req, res, next) => {
+  try {
+    const now = new Date();
+    const result = await Task.updateMany(
+      {
+        $or: [{ taskType: 'daily' }, { taskType: { $exists: false } }],
+        status: { $in: ['completed', 'verified'] },
+      },
+      {
+        $set: {
+          status: 'pending',
+          completedBy: null,
+          completedAt: null,
+          isOverdue: false,
+          lastResetAt: now,
+        },
+      }
+    );
+
+    getIO().emit('tasks_rolled_over');
+
+    res.json({
+      message: 'Daily tasks reset to pending',
+      resetCount: result.modifiedCount || 0,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getTasks,
   createTask,
   updateTaskStatus,
   updateTask,
   deleteTask,
+  resetDailyTasks,
 };

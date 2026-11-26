@@ -1,7 +1,7 @@
 // controllers/screenController.js
 const Screen = require('../models/Screen');
 const ActivityLog = require('../models/ActivityLog');
-const { calculateSessionCost, getPlayersCount } = require('../config/pricing');
+const { calculateSessionCost, getPlayersCount, normalizeModeName } = require('../config/pricing');
 const { getIO } = require('../socket');
 
 /**
@@ -58,6 +58,7 @@ const startSession = async (req, res, next) => {
     }
 
     const { player, mode, playersCount, duration, cost } = req.body;
+    const normalizedMode = normalizeModeName(mode);
 
     const startTime = new Date();
     const endTime = new Date(startTime.getTime() + duration * 60 * 1000);
@@ -65,10 +66,10 @@ const startSession = async (req, res, next) => {
     screen.status = 'occupied';
     screen.activeSession = {
       player: (player || '').trim() || 'Guest',
-      mode,
-      playersCount: playersCount || getPlayersCount(mode),
+      mode: normalizedMode,
+      playersCount: playersCount || getPlayersCount(normalizedMode),
       duration,
-      estimatedCost: cost || calculateSessionCost(mode, duration, false),
+      estimatedCost: cost || calculateSessionCost(normalizedMode, duration, false),
       startTime: startTime.toISOString(),
       endTime: endTime.toISOString()
     };

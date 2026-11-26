@@ -8,6 +8,7 @@ const {
   calculatePublicPrice,
   createPublicBooking,
   getPublicTicket,
+  getPublicScreensStatus,
 } = require('../controllers/publicController');
 
 const {
@@ -36,6 +37,7 @@ const {
 
 // Public Lounge Config, Availability & Ticket Routes
 router.get('/config', getPublicConfig);
+router.get('/screens-status', getPublicScreensStatus);
 router.get('/availability', getPublicAvailability);
 router.post('/calculate-price', calculatePublicPrice);
 router.post('/bookings', createPublicBooking);

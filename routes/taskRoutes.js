@@ -8,6 +8,7 @@ const {
   updateTaskStatus,
   updateTask,
   deleteTask,
+  resetDailyTasks,
 } = require('../controllers/taskController');
 
 router.use(protect);
@@ -15,6 +16,8 @@ router.use(protect);
 router.route('/')
   .get(getTasks)
   .post(createTask);
+
+router.post('/reset-daily', resetDailyTasks);
 
 router.route('/:id')
   .put(updateTask)

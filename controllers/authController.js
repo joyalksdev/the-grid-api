@@ -54,6 +54,9 @@ const login = async (req, res) => {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
+    user.lastLogin = new Date();
+    await user.save({ validateBeforeSave: false });
+
     const token = generateToken(user._id, user.role);
 
     res.cookie('token', token, cookieOptions);
@@ -61,12 +64,18 @@ const login = async (req, res) => {
     res.json({
       token,
       user: {
+        _id: user._id,
         id: user._id,
         userId: user.userId,
         name: user.name,
+        username: user.username,
         email: user.email,
         phone: user.phone,
+        photoUrl: user.photoUrl,
         role: user.role,
+        status: user.status,
+        isActive: user.isActive,
+        lastLogin: user.lastLogin,
       },
     });
   } catch (error) {

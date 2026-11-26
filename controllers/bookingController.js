@@ -147,9 +147,12 @@ const createBooking = async (req, res) => {
     }
 
     // Calculate DB-synced pricing if not overridden
-    const selectedMode = mode || 'Single';
+    const selectedMode =
+      mode === 'GTA6_Launch' || mode === 'GTA6' || mode === 'GTA 6'
+        ? 'GTA 6'
+        : mode || 'Single';
     const dbBaseCost = await calculateSessionCost(selectedMode, baseDur, false);
-    const dbExtCost = extDur > 0 ? await calculateSessionCost('GTA6_Launch', extDur, true) : 0;
+    const dbExtCost = extDur > 0 ? await calculateSessionCost('GTA 6', extDur, true) : 0;
     const dbSyncedTotal = dbBaseCost + dbExtCost;
 
     // Determine total paid amount (from amountPaid, estimatedCost, or DB pricingService)
@@ -293,10 +296,10 @@ const createGta6ManualBooking = async (req, res) => {
     const extDuration = Number(extensionDuration) || 0;
     const totalDuration = baseDuration + extDuration;
 
-    // Fetch exact pricing for GTA6_Launch sessions and extensions dynamically from pricingService
-    const baseCost = await calculateSessionCost('GTA6_Launch', baseDuration, false);
+    // Fetch exact pricing for GTA 6 sessions and extensions dynamically from pricingService
+    const baseCost = await calculateSessionCost('GTA 6', baseDuration, false);
     const extensionCost = extDuration > 0
-      ? await calculateSessionCost('GTA6_Launch', extDuration, true)
+      ? await calculateSessionCost('GTA 6', extDuration, true)
       : 0;
     const totalAmount = baseCost + extensionCost;
 
@@ -369,7 +372,7 @@ const createGta6ManualBooking = async (req, res) => {
       phoneNumber: cleanPhone,
       screen: targetScreen._id,
       station: targetScreen.name,
-      mode: 'GTA6_Launch',
+      mode: 'GTA 6',
       date,
       startTime: normalizedStart,
       duration: totalDuration,
@@ -732,8 +735,8 @@ const extendBooking = async (req, res) => {
       }
     }
 
-    // Calculate extension cost dynamically from DB pricingService (GTA6_Launch.extensions: 30m=130, 60m=230)
-    const extCost = await calculateSessionCost('GTA6_Launch', addMins, true);
+    // Calculate extension cost dynamically from DB pricingService (GTA 6 extensions: 30m=130, 60m=230)
+    const extCost = await calculateSessionCost('GTA 6', addMins, true);
 
     const finalExtPaid =
       amountPaid !== undefined && amountPaid !== null && amountPaid !== ''
