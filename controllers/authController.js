@@ -55,6 +55,7 @@ const login = async (req, res) => {
     }
 
     user.lastLogin = new Date();
+    user.lastActive = user.lastLogin;
     await user.save({ validateBeforeSave: false });
 
     const token = generateToken(user._id, user.role);

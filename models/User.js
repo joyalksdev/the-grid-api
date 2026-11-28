@@ -65,6 +65,10 @@ const UserSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    lastActive: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,

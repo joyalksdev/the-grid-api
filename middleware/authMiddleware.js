@@ -27,6 +27,13 @@ const protect = async (req, res, next) => {
       return res.status(401).json({ error: 'User account is inactive or no longer exists' });
     }
 
+    // Throttled lastActive heartbeat (updates at most once every 60s without blocking request)
+    const now = Date.now();
+    const lastSeen = req.user.lastActive ? new Date(req.user.lastActive).getTime() : 0;
+    if (now - lastSeen > 60 * 1000) {
+      User.updateOne({ _id: req.user._id }, { $set: { lastActive: new Date(now) } }).catch(() => {});
+    }
+
     next();
   } catch (error) {
     console.error('Auth Middleware Error:', error.message);

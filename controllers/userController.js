@@ -1,15 +1,91 @@
 // backend/controllers/userController.js
 const User = require('../models/User');
-const bcrypt = require('bcryptjs');
+const ActivityLog = require('../models/ActivityLog');
+const Task = require('../models/Task');
 const { getIO } = require('../socket');
 
-// @desc    Get all users / staff members
+// @desc    Get all users / staff members enriched with lastActive & session stats
 // @route   GET /api/users
 // @access  Private/Admin
 const getUsers = async (req, res) => {
   try {
-    const users = await User.find({}).select('-password').sort({ createdAt: -1 });
-    res.status(200).json(users);
+    const [users, logActivityAgg, taskActivityAgg] = await Promise.all([
+      User.find({}).select('-password').sort({ createdAt: -1 }).lean(),
+      ActivityLog.aggregate([
+        { $match: { loggedBy: { $ne: null } } },
+        {
+          $group: {
+            _id: '$loggedBy',
+            lastLogAt: { $max: { $ifNull: ['$timestamp', '$createdAt'] } },
+            sessionsLogged: { $sum: 1 },
+          },
+        },
+      ]),
+      Task.aggregate([
+        { $match: { completedBy: { $ne: null } } },
+        {
+          $group: {
+            _id: '$completedBy',
+            lastTaskAt: { $max: '$completedAt' },
+            tasksCompleted: { $sum: 1 },
+          },
+        },
+      ]),
+    ]);
+
+    const logMap = new Map();
+    logActivityAgg.forEach((item) => {
+      if (item._id) {
+        logMap.set(String(item._id), {
+          lastLogAt: item.lastLogAt,
+          sessionsLogged: item.sessionsLogged || 0,
+        });
+      }
+    });
+
+    const taskMap = new Map();
+    taskActivityAgg.forEach((item) => {
+      if (item._id) {
+        taskMap.set(String(item._id), {
+          lastTaskAt: item.lastTaskAt,
+          tasksCompleted: item.tasksCompleted || 0,
+        });
+      }
+    });
+
+    const enrichedUsers = users.map((u) => {
+      const idStr = String(u._id);
+      const logInfo = logMap.get(idStr);
+      const taskInfo = taskMap.get(idStr);
+      const isElevated = ['admin', 'owner'].includes(String(u.role || '').toLowerCase());
+
+      const candidateDates = [
+        u.lastActive,
+        u.lastLogin,
+        logInfo?.lastLogAt,
+        taskInfo?.lastTaskAt,
+      ]
+        .filter(Boolean)
+        .map((d) => new Date(d).getTime())
+        .filter((ms) => !isNaN(ms));
+
+      const mostRecentMs =
+        candidateDates.length > 0 ? Math.max(...candidateDates) : null;
+
+      return {
+        ...u,
+        lastActive: isElevated ? null : u.lastActive,
+        lastLogin: isElevated ? null : u.lastLogin,
+        lastActiveAt:
+          !isElevated && mostRecentMs
+            ? new Date(mostRecentMs).toISOString()
+            : null,
+        sessionsLogged: logInfo?.sessionsLogged || 0,
+        tasksCompleted: taskInfo?.tasksCompleted || 0,
+      };
+    });
+
+    res.status(200).json(enrichedUsers);
   } catch (error) {
     res.status(500).json({ message: error.message || 'Failed to fetch users' });
   }
@@ -41,7 +117,6 @@ const createUser = async (req, res) => {
       return res.status(400).json({ message: 'Name, username, and password are required' });
     }
 
-    // Check if username or email already exists
     const userExists = await User.findOne({
       $or: [
         { username: username.toLowerCase() },
@@ -105,7 +180,6 @@ const updateUser = async (req, res) => {
 
     const updatedUser = await user.save();
 
-    // If admin changed active to false, force real-time kick-out
     if (wasActive && !updatedUser.isActive) {
       try {
         getIO().to(`user_${updatedUser._id}`).emit('account_deactivated', {
@@ -140,10 +214,17 @@ const toggleUserStatus = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
+    if (user._id.toString() === req.user?._id?.toString()) {
+      return res.status(400).json({ message: 'You cannot deactivate your own logged-in account' });
+    }
+
+    if (['admin', 'owner'].includes(String(user.role || '').toLowerCase())) {
+      return res.status(403).json({ message: 'Admin and owner accounts cannot have their status toggled' });
+    }
+
     user.isActive = !user.isActive;
     await user.save();
 
-    // If toggled to inactive, trigger immediate real-time kick-out socket event
     if (!user.isActive) {
       try {
         getIO().to(`user_${user._id}`).emit('account_deactivated', {
@@ -174,12 +255,10 @@ const deleteUser = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    // Prevent deleting your own admin account
     if (user._id.toString() === req.user?._id?.toString()) {
       return res.status(400).json({ message: 'You cannot delete your own logged-in account' });
     }
 
-    // Notify user before deleting account
     try {
       getIO().to(`user_${user._id}`).emit('account_deactivated', {
         message: 'Your account has been deleted by an administrator.',
@@ -209,7 +288,6 @@ const updateUserProfile = async (req, res) => {
     if (req.body.name) user.name = req.body.name.trim();
     if (req.body.phone) user.phone = req.body.phone.trim();
 
-    // Username sanitization and uniqueness check
     if (req.body.username) {
       const sanitizedUsername = req.body.username.toLowerCase().replace(/\s+/g, '');
       
@@ -243,7 +321,6 @@ const updateUserProfile = async (req, res) => {
     res.status(500).json({ message: error.message || 'Server error updating profile' });
   }
 };
-
 
 module.exports = {
   getUsers,

@@ -9,7 +9,7 @@ const {
   updateUser,
   toggleUserStatus,
   deleteUser,
-  updateUserProfile, // Controller function for updating own profile
+  updateUserProfile,
 } = require('../controllers/userController');
 const { inviteUser } = require('../controllers/authController');
 
@@ -26,23 +26,10 @@ router.use(protect);
 // @access  Private (Admin & Operators)
 router.put('/profile', upload.single('avatar'), updateUserProfile);
 
-// @route   GET /api/users/:id
-// @desc    Get user by ID
-// @route   PUT /api/users/:id
-// @desc    Update user details by ID
-// @route   DELETE /api/users/:id
-// @desc    Delete user account
-router.route('/:id')
-  .get(getUserById)
-  .put(updateUser)
-  .delete(deleteUser);
-
-  
 // ---------------------------------------------------------------------------
-// 3. ADMIN-ONLY MANAGEMENT ROUTES
+// 3. ADMIN / OWNER MANAGEMENT ROUTES
 // ---------------------------------------------------------------------------
-// Apply admin role restriction to all routes below this line
-router.use(authorizeRoles('admin'));
+router.use(authorizeRoles('admin', 'owner'));
 
 // @route   GET /api/users
 // @desc    Get all users list
@@ -52,12 +39,19 @@ router.route('/')
   .get(getUsers)
   .post(createUser);
 
+// @route   GET /api/users/:id
+// @route   PUT /api/users/:id
+// @route   DELETE /api/users/:id
+router.route('/:id')
+  .get(getUserById)
+  .put(updateUser)
+  .delete(deleteUser);
 
 // @route   PATCH /api/users/:id/status
 // @desc    Toggle user status (Active / Inactive)
 router.patch('/:id/status', toggleUserStatus);
 
 // Admin Invite Trigger
-router.post('/invite', authorizeRoles('admin'), inviteUser);
+router.post('/invite', inviteUser);
 
 module.exports = router;
