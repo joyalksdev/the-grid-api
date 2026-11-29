@@ -1,5 +1,6 @@
 // backend/socket.js
 const { Server } = require('socket.io');
+const User = require('./models/User');
 
 let io;
 
@@ -7,6 +8,51 @@ let io;
 // key: `${screenCode}_${date}_${startTime}` -> { screenCode, date, startTime, duration, socketId, expiresAt, timeoutId }
 const slotLocks = new Map();
 const LOCK_TTL_MS = 5 * 60 * 1000; // 300 seconds (5 minutes)
+
+// Real-time User Presence Registry
+// userId (string) -> { sockets: Set<socketId>, connectedAt: number, lastHeartbeatAt: number }
+const onlineUsers = new Map();
+// socketId -> userId (string)
+const socketToUser = new Map();
+
+const getOnlineUserIds = () => Array.from(onlineUsers.keys());
+
+const isUserOnline = (userId) => {
+  if (!userId) return false;
+  const entry = onlineUsers.get(String(userId));
+  return Boolean(entry && entry.sockets && entry.sockets.size > 0);
+};
+
+const broadcastPresenceList = () => {
+  if (!io) return;
+  io.emit('presence_list', {
+    onlineUserIds: getOnlineUserIds(),
+    timestamp: new Date().toISOString(),
+  });
+};
+
+const markUserOffline = async (userId, reason = 'disconnect') => {
+  if (!userId) return;
+  const idStr = String(userId);
+  const now = new Date();
+
+  onlineUsers.delete(idStr);
+
+  // Persist exact logout / disconnect time as lastActive in MongoDB
+  try {
+    await User.updateOne({ _id: idStr }, { $set: { lastActive: now } });
+  } catch (_) {}
+
+  if (io) {
+    io.emit('user_presence_changed', {
+      userId: idStr,
+      isOnline: false,
+      lastActiveAt: now.toISOString(),
+      reason,
+    });
+    broadcastPresenceList();
+  }
+};
 
 const serializeLocks = (filterDate = null) => {
   const now = Date.now();
@@ -106,26 +152,108 @@ const initSocket = (server, allowedOrigins) => {
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'DELETE'],
     },
-    transports: ['polling', 'websocket'], // Explicitly support HTTP polling fallback
-    allowEIO3: true,                      // Compatibility mode for Engine.IO
+    transports: ['polling', 'websocket'],
+    allowEIO3: true,
   });
 
   io.on('connection', (socket) => {
     console.log(`⚡ Socket connected: ${socket.id}`);
 
-    // Send current locked slots on connect
+    // Send current locked slots & live presence list on connect
     socket.emit('slots_locked_updated', serializeLocks());
+    socket.emit('presence_list', {
+      onlineUserIds: getOnlineUserIds(),
+      timestamp: new Date().toISOString(),
+    });
 
     socket.on('join_screen', (screenId) => {
       socket.join(`screen_${screenId}`);
     });
 
-    // Register user-specific private room for real-time status updates/kick-outs
-    socket.on('join_user', (userId) => {
-      if (userId) {
-        socket.join(`user_${userId}`);
-        console.log(`👤 User joined private room: user_${userId}`);
+    // Register user-specific private room AND mark user online in real-time presence registry
+    socket.on('join_user', async (payload) => {
+      const rawId =
+        typeof payload === 'object' && payload !== null
+          ? payload.userId || payload._id
+          : payload;
+      if (!rawId) return;
+
+      const idStr = String(rawId);
+      socket.join(`user_${idStr}`);
+      socketToUser.set(socket.id, idStr);
+
+      const now = new Date();
+      const existing = onlineUsers.get(idStr);
+      const wasOffline = !existing || existing.sockets.size === 0;
+
+      if (existing) {
+        existing.sockets.add(socket.id);
+        existing.lastHeartbeatAt = now.getTime();
+      } else {
+        onlineUsers.set(idStr, {
+          sockets: new Set([socket.id]),
+          connectedAt: now.getTime(),
+          lastHeartbeatAt: now.getTime(),
+        });
       }
+
+      try {
+        await User.updateOne({ _id: idStr }, { $set: { lastActive: now } });
+      } catch (_) {}
+
+      if (wasOffline) {
+        io.emit('user_presence_changed', {
+          userId: idStr,
+          isOnline: true,
+          lastActiveAt: now.toISOString(),
+        });
+      }
+      broadcastPresenceList();
+    });
+
+    // Periodic client activity heartbeat while session is active
+    socket.on('user_heartbeat', async (payload) => {
+      const rawId =
+        (typeof payload === 'object' && payload !== null
+          ? payload.userId
+          : payload) || socketToUser.get(socket.id);
+      if (!rawId) return;
+
+      const idStr = String(rawId);
+      const now = new Date();
+      const existing = onlineUsers.get(idStr);
+
+      if (existing) {
+        existing.sockets.add(socket.id);
+        existing.lastHeartbeatAt = now.getTime();
+      } else {
+        onlineUsers.set(idStr, {
+          sockets: new Set([socket.id]),
+          connectedAt: now.getTime(),
+          lastHeartbeatAt: now.getTime(),
+        });
+        io.emit('user_presence_changed', {
+          userId: idStr,
+          isOnline: true,
+          lastActiveAt: now.toISOString(),
+        });
+        broadcastPresenceList();
+      }
+
+      try {
+        await User.updateOne({ _id: idStr }, { $set: { lastActive: now } });
+      } catch (_) {}
+    });
+
+    // Explicit logout signal from client before redirect
+    socket.on('leave_user', async (payload) => {
+      const rawId =
+        (typeof payload === 'object' && payload !== null
+          ? payload.userId
+          : payload) || socketToUser.get(socket.id);
+      socketToUser.delete(socket.id);
+      if (!rawId) return;
+      await markUserOffline(String(rawId), 'logout');
     });
 
     // Real-time 5-minute slot locking for online booking flow
@@ -133,7 +261,6 @@ const initSocket = (server, allowedOrigins) => {
       const { screenCode, date, startTime, duration = 60 } = payload;
       if (!screenCode || !date || !startTime) return;
 
-      // Release any previous locks owned by this same socket so one user only locks one slot at a time
       for (const [k, l] of slotLocks.entries()) {
         if (l.socketId === socket.id && k !== `${screenCode}_${date}_${startTime}`) {
           clearTimeout(l.timeoutId);
@@ -145,7 +272,6 @@ const initSocket = (server, allowedOrigins) => {
       const existing = slotLocks.get(key);
       const now = Date.now();
 
-      // If locked by another active socket, do not overwrite
       if (existing && existing.expiresAt > now && existing.socketId !== socket.id) {
         socket.emit('slot_lock_rejected', {
           screenCode,
@@ -191,7 +317,7 @@ const initSocket = (server, allowedOrigins) => {
       }
     });
 
-    socket.on('disconnect', (reason) => {
+    socket.on('disconnect', async (reason) => {
       let changed = false;
       for (const [k, l] of slotLocks.entries()) {
         if (l.socketId === socket.id) {
@@ -203,6 +329,20 @@ const initSocket = (server, allowedOrigins) => {
       if (changed) {
         broadcastLocks();
       }
+
+      // Check if this socket belonged to a logged-in user
+      const userId = socketToUser.get(socket.id);
+      socketToUser.delete(socket.id);
+      if (userId) {
+        const entry = onlineUsers.get(userId);
+        if (entry) {
+          entry.sockets.delete(socket.id);
+          if (entry.sockets.size === 0) {
+            await markUserOffline(userId, 'disconnect');
+          }
+        }
+      }
+
       console.log(`❌ Socket disconnected (${socket.id}): ${reason}`);
     });
   });
@@ -223,4 +363,7 @@ module.exports = {
   getActiveSlotLocks: serializeLocks,
   lockSlot,
   releaseSlotLock,
+  getOnlineUserIds,
+  isUserOnline,
+  markUserOffline,
 };

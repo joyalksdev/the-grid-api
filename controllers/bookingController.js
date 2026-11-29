@@ -7,6 +7,7 @@ const { getIO, lockSlot, releaseSlotLock } = require('../socket');
 const { sendTicketViaFast2SMS } = require('../services/fast2smsService');
 const { calculateSessionCost, getActivePricingConfig } = require('../services/pricingService');
 const { createAndEmitNotification } = require('./notificationController');
+const { logAppEvent } = require('../utils/serviceLogger');
 const {
   to24HourTime,
   to12HourTime,
@@ -204,6 +205,28 @@ const createBooking = async (req, res) => {
     if (io) {
       io.emit('booking_created', populatedBooking);
     }
+
+    logAppEvent({
+      req,
+      action: 'BOOKING_CREATED',
+      category: 'bookings',
+      severity: 'success',
+      title: `Created booking ${booking.bookingCode} for ${booking.customerName} on ${targetScreen.name}`,
+      details: `${date} at ${normalizedStart} (${durNum}m · ${selectedMode}) · ₹${finalAmount}`,
+      targetId: booking.bookingCode,
+      targetModel: 'Booking',
+      metadata: {
+        bookingCode: booking.bookingCode,
+        customerName: booking.customerName,
+        phoneNumber: booking.phoneNumber,
+        station: targetScreen.name,
+        mode: selectedMode,
+        date,
+        startTime: normalizedStart,
+        duration: durNum,
+        totalAmount: finalAmount,
+      },
+    });
 
     // Instantly trigger the Fast2SMS WhatsApp utility template (booking_ticket_confirmed)
     const stationLabel = targetScreen.name || 'Screen 1';
@@ -437,6 +460,25 @@ const createGta6ManualBooking = async (req, res) => {
       createdByName: 'GTA 6 Web Portal',
     });
 
+    logAppEvent({
+      req,
+      action: 'GTA6_SLOT_LOCKED',
+      category: 'bookings',
+      severity: 'info',
+      title: `GTA 6 slot locked (${orderId}) by ${booking.customerName} on ${targetScreen.name}`,
+      details: `${date} at ${to12HourTime(normalizedStart)} (${totalDuration}m · ₹${totalAmount}) awaiting WhatsApp verification`,
+      targetId: orderId,
+      targetModel: 'Booking',
+      metadata: {
+        orderId,
+        bookingCode: booking.bookingCode,
+        customerName: booking.customerName,
+        phoneNumber: booking.phoneNumber,
+        station: targetScreen.name,
+        totalAmount,
+      },
+    });
+
     res.status(201).json({
       ok: true,
       success: true,
@@ -526,6 +568,23 @@ const approveBooking = async (req, res) => {
       createdByName: staffName,
     });
 
+    logAppEvent({
+      req,
+      action: 'BOOKING_APPROVED',
+      category: 'bookings',
+      severity: 'success',
+      title: `Approved & verified payment for ${booking.orderId || booking.bookingCode} (${booking.customerName})`,
+      details: `Confirmed ${booking.station} on ${booking.date} at ${booking.startTime} (₹${booking.totalAmount})`,
+      targetId: booking.orderId || booking.bookingCode,
+      targetModel: 'Booking',
+      metadata: {
+        orderId: booking.orderId,
+        bookingCode: booking.bookingCode,
+        customerName: booking.customerName,
+        totalAmount: booking.totalAmount,
+      },
+    });
+
     // Instantly trigger the Fast2SMS WhatsApp utility ticket
     const stationLabel = populatedBooking.station || populatedBooking.screen?.name || 'Screen 1';
     const slot12 = to12HourTime(to24HourTime(booking.startTime));
@@ -565,6 +624,8 @@ const updateBookingStatus = async (req, res) => {
       return res.status(404).json({ error: 'Booking not found' });
     }
 
+    const previousStatus = booking.status;
+
     booking.status = status || booking.status;
     if (status === 'confirmed') {
       booking.paymentStatus = 'paid';
@@ -595,6 +656,21 @@ const updateBookingStatus = async (req, res) => {
     if (io) {
       io.emit('booking_updated', updatedBooking);
     }
+
+    logAppEvent({
+      req,
+      action: 'BOOKING_STATUS_CHANGED',
+      category: 'bookings',
+      severity: status === 'cancelled' || status === 'refunded' ? 'warning' : 'info',
+      title: `Booking ${booking.orderId || booking.bookingCode} status changed: ${previousStatus} → ${booking.status}`,
+      details: `Customer: ${booking.customerName} · Station: ${booking.station} (${booking.date})`,
+      targetId: booking.orderId || booking.bookingCode,
+      targetModel: 'Booking',
+      metadata: {
+        beforeStatus: previousStatus,
+        afterStatus: booking.status,
+      },
+    });
 
     res.json(updatedBooking);
   } catch (error) {
@@ -649,6 +725,20 @@ const refundBooking = async (req, res) => {
     if (io) {
       io.emit('booking_updated', updatedBooking);
     }
+
+    logAppEvent({
+      req,
+      action: 'BOOKING_REFUNDED',
+      category: 'bookings',
+      severity: 'warning',
+      title: `Refunded booking ${booking.orderId || booking.bookingCode} (${booking.customerName} · ₹${finalRefundAmount})`,
+      details: `Reason: ${booking.refundDetails.refundReason} · Ref: ${booking.refundDetails.refundTransactionRef || 'N/A'}`,
+      targetId: booking.orderId || booking.bookingCode,
+      targetModel: 'Booking',
+      metadata: {
+        refundDetails: booking.refundDetails,
+      },
+    });
 
     res.json({
       message: 'Booking marked as refunded successfully',
@@ -769,6 +859,23 @@ const extendBooking = async (req, res) => {
       }
     } catch (_) {}
 
+    logAppEvent({
+      req,
+      action: 'BOOKING_EXTENDED',
+      category: 'bookings',
+      severity: 'success',
+      title: `Extended booking ${booking.orderId || booking.bookingCode} by +${addMins}m (+₹${finalExtPaid})`,
+      details: `Customer: ${booking.customerName} · Total Duration: ${newTotalDuration}m · New Total: ₹${booking.totalAmount}`,
+      targetId: booking.orderId || booking.bookingCode,
+      targetModel: 'Booking',
+      metadata: {
+        addedMinutes: addMins,
+        addedAmount: finalExtPaid,
+        newTotalDuration,
+        newTotalAmount: booking.totalAmount,
+      },
+    });
+
     res.json({
       message: `Extended session by +${addMins} mins (+₹${finalExtPaid})`,
       booking: updatedBooking,
@@ -790,6 +897,32 @@ const deleteBooking = async (req, res) => {
     if (io) {
       io.emit('booking_deleted', { id: req.params.id });
     }
+
+    logAppEvent({
+      req,
+      action: 'BOOKING_DELETED',
+      category: 'bookings',
+      severity: 'danger',
+      title: `Deleted booking ${booking.orderId || booking.bookingCode || booking._id} (${booking.customerName})`,
+      details: `Removed ${booking.station} reservation for ${booking.date} at ${booking.startTime} (Status: ${booking.status}, ₹${booking.totalAmount || 0})`,
+      targetId: booking.orderId || booking.bookingCode || String(booking._id),
+      targetModel: 'Booking',
+      metadata: {
+        deletedBooking: {
+          orderId: booking.orderId,
+          bookingCode: booking.bookingCode,
+          customerName: booking.customerName,
+          phoneNumber: booking.phoneNumber,
+          station: booking.station,
+          mode: booking.mode,
+          date: booking.date,
+          startTime: booking.startTime,
+          duration: booking.duration,
+          status: booking.status,
+          totalAmount: booking.totalAmount,
+        },
+      },
+    });
 
     res.json({ message: 'Booking deleted successfully' });
   } catch (error) {

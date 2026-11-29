@@ -3,6 +3,7 @@ const Screen = require('../models/Screen');
 const ActivityLog = require('../models/ActivityLog');
 const { calculateSessionCost, getPlayersCount, normalizeModeName } = require('../config/pricing');
 const { getIO } = require('../socket');
+const { logAppEvent } = require('../utils/serviceLogger');
 
 /**
  * Helper to generate the next sequential logId
@@ -78,6 +79,17 @@ const startSession = async (req, res, next) => {
 
     getIO().emit('screen_updated', screen);
 
+    logAppEvent({
+      req,
+      action: 'STATION_SESSION_STARTED',
+      category: 'screens',
+      severity: 'info',
+      title: `Started session on ${screen.name} for ${screen.activeSession.player}`,
+      details: `Mode: ${normalizedMode} · Duration: ${duration}m · Est: ₹${screen.activeSession.estimatedCost}`,
+      targetId: `Screen-${screenId}`,
+      targetModel: 'Screen',
+    });
+
     res.json({
       message: 'Session started successfully',
       screen
@@ -123,6 +135,17 @@ const extendSession = async (req, res, next) => {
     await screen.save();
 
     getIO().emit('screen_updated', screen);
+
+    logAppEvent({
+      req,
+      action: 'STATION_SESSION_EXTENDED',
+      category: 'screens',
+      severity: 'info',
+      title: `Extended ${screen.name} session by +${additionalMinutes}m (+₹${extensionCost})`,
+      details: `Player: ${screen.activeSession.player} · Total Duration: ${screen.activeSession.duration}m`,
+      targetId: `Screen-${screenId}`,
+      targetModel: 'Screen',
+    });
 
     res.json({
       message: 'Session extended successfully',
@@ -236,6 +259,18 @@ const checkoutSession = async (req, res, next) => {
 
     getIO().emit('screen_updated', screen);
     getIO().emit('log_added', formattedLog);
+
+    logAppEvent({
+      req,
+      action: 'STATION_SESSION_CHECKOUT',
+      category: 'screens',
+      severity: 'success',
+      title: `Checked out ${screen.name} (${activeSessionData.player}) → ${logId}`,
+      details: `Collected ₹${finalAmount} via ${normalizedPayment} · Duration: ${activeSessionData.duration}m (${activeSessionData.mode})`,
+      targetId: logId,
+      targetModel: 'ActivityLog',
+      metadata: formattedLog,
+    });
 
     res.json({
       message: 'Checkout completed successfully',

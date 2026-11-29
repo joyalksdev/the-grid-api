@@ -15,8 +15,14 @@ const TaskSchema = new mongoose.Schema(
     },
     taskType: {
       type: String,
-      enum: ['daily', 'regular', 'scheduled'],
+      enum: ['daily', 'weekly', 'regular', 'scheduled'],
       default: 'daily',
+    },
+    recurringDay: {
+      type: Number,
+      min: 0,
+      max: 6,
+      default: null,
     },
     category: {
       type: String,

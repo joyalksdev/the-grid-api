@@ -8,6 +8,7 @@ const {
   createUser,
   updateUser,
   toggleUserStatus,
+  toggleArchiveUser,
   deleteUser,
   updateUserProfile,
 } = require('../controllers/userController');
@@ -50,6 +51,10 @@ router.route('/:id')
 // @route   PATCH /api/users/:id/status
 // @desc    Toggle user status (Active / Inactive)
 router.patch('/:id/status', toggleUserStatus);
+
+// @route   PATCH /api/users/:id/archive
+// @desc    Toggle user archive state (Preserves ObjectId references)
+router.patch('/:id/archive', toggleArchiveUser);
 
 // Admin Invite Trigger
 router.post('/invite', inviteUser);

@@ -6,6 +6,7 @@ const {
   uploadGameImage,
   deleteGameFolder,
 } = require('../services/cloudinaryService');
+const { logAppEvent } = require('../utils/serviceLogger');
 
 const POPULATE_SCREENS = ['availableScreens', 'screenId name type status'];
 const POPULATE_HARDWARE = ['assignedHardware', 'assetId name category status station'];
@@ -205,6 +206,17 @@ const createGame = async (req, res) => {
     const populatedGame = await findPopulatedGame(game._id);
     emit('game_created', populatedGame);
 
+    logAppEvent({
+      req,
+      action: 'GAME_CREATED',
+      category: 'games',
+      severity: 'success',
+      title: `Added game to catalog: "${game.title}" (${game.platform})`,
+      details: `Genre: ${game.genre} · Modes: ${(game.supportedModes || []).join(', ')}`,
+      targetId: game.slug || String(game._id),
+      targetModel: 'Game',
+    });
+
     res.status(201).json(populatedGame);
   } catch (err) {
     console.error('Create game error:', err.message);
@@ -257,6 +269,17 @@ const updateGame = async (req, res) => {
     const updatedGame = await findPopulatedGame(game._id);
     emit('game_updated', updatedGame);
 
+    logAppEvent({
+      req,
+      action: 'GAME_UPDATED',
+      category: 'games',
+      severity: 'info',
+      title: `Updated game catalog entry: "${updatedGame.title}"`,
+      details: `Platform: ${updatedGame.platform} · Active: ${updatedGame.isActive} · Featured: ${updatedGame.isFeatured}`,
+      targetId: updatedGame.slug || String(updatedGame._id),
+      targetModel: 'Game',
+    });
+
     res.json(updatedGame);
   } catch (err) {
     console.error('Update game error:', err.message);
@@ -273,6 +296,25 @@ const deleteGame = async (req, res) => {
 
     await deleteGameFolder(game.slug);
     emit('game_deleted', { id: req.params.id });
+
+    logAppEvent({
+      req,
+      action: 'GAME_DELETED',
+      category: 'games',
+      severity: 'danger',
+      title: `Deleted game from catalog: "${game.title}" (${game.platform})`,
+      details: `Removed "${game.title}" and cleaned up Cloudinary folder Games/${game.slug}`,
+      targetId: game.slug || String(game._id),
+      targetModel: 'Game',
+      metadata: {
+        deletedGame: {
+          title: game.title,
+          slug: game.slug,
+          genre: game.genre,
+          platform: game.platform,
+        },
+      },
+    });
 
     res.json({ message: 'Game deleted successfully' });
   } catch (error) {

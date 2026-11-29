@@ -17,8 +17,16 @@ function getStartOfTodayIST(now = new Date()) {
 }
 
 /**
- * Idempotent daily task rollover & 24-hour cleanup:
- * 1. Resets any 'daily' tasks completed before today's IST midnight back to 'pending'.
+ * Returns the day of the week (0 = Sunday ... 6 = Saturday) in Asia/Kolkata (IST).
+ */
+function getCurrentDayOfWeekIST(now = new Date()) {
+  const istTime = new Date(now.getTime() + IST_OFFSET_MS);
+  return istTime.getUTCDay();
+}
+
+/**
+ * Idempotent daily & weekly task rollover & 24-hour cleanup:
+ * 1. Resets any 'daily' or 'weekly' tasks completed before today's IST midnight back to 'pending'.
  * 2. Flags any 'daily' tasks still pending from before today's IST midnight as overdue.
  * 3. Cleans up 'regular' or 'scheduled' tasks that were completed >24 hours ago.
  *
@@ -53,10 +61,11 @@ async function ensureDailyTaskRollover() {
     }
   );
 
-  // 2. Reset daily tasks that were completed before today's IST midnight (or >24h ago)
+  // 2. Reset daily AND weekly tasks that were completed before today's IST midnight (or >24h ago)
+  // For weekly tasks, resetting after the day passes guarantees they are fresh for the next week.
   const resetRes = await Task.updateMany(
     {
-      $or: [{ taskType: 'daily' }, { taskType: { $exists: false } }],
+      $or: [{ taskType: 'daily' }, { taskType: 'weekly' }, { taskType: { $exists: false } }],
       status: { $in: ['completed', 'verified'] },
       $and: [
         {
@@ -226,3 +235,4 @@ const initTaskScheduler = () => {
 
 module.exports = initTaskScheduler;
 module.exports.ensureDailyTaskRollover = ensureDailyTaskRollover;
+module.exports.getCurrentDayOfWeekIST = getCurrentDayOfWeekIST;

@@ -1,5 +1,7 @@
 // controllers/logController.js
 const ActivityLog = require('../models/ActivityLog');
+const User = require('../models/User');
+const { logAppEvent } = require('../utils/serviceLogger');
 
 const escapeRegex = (text) => text.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
 
@@ -63,6 +65,26 @@ const createLog = async (req, res) => {
     const populatedLog = await ActivityLog.findById(newLog._id)
       .populate('loggedBy', 'name username email photoUrl role')
       .lean();
+
+    logAppEvent({
+      req,
+      action: 'SESSION_LOG_CREATED',
+      category: 'logs',
+      severity: 'success',
+      title: `Created session log ${logId} for ${player} (${screen})`,
+      details: `Amount: ₹${cost} (${payment}) · Duration: ${duration}m`,
+      targetId: logId,
+      targetModel: 'ActivityLog',
+      metadata: {
+        logId,
+        player,
+        screen,
+        duration,
+        cost: Number(cost),
+        payment,
+        splitDetails: newLog.splitDetails,
+      },
+    });
 
     res.status(201).json({
       _id: populatedLog._id,
@@ -143,19 +165,29 @@ const getLogs = async (req, res) => {
     }
 
     if (search && search.trim()) {
-      const safeSearch = escapeRegex(search.trim());
-      const searchRegex = { $regex: safeSearch,$options: 'i' };
+      const safeSearch = escapeRegex(search.trim().replace(/^@/, ''));
+      const searchRegex = { $regex: safeSearch, $options: 'i' };
+
+      // Find any users whose live name or username matches, so logs remain linked via ObjectId even after username changes
+      const matchedUsers = await User.find({
+        $or: [{ name: searchRegex }, { username: searchRegex }],
+      })
+        .select('_id')
+        .lean();
+      const matchedUserIds = matchedUsers.map((u) => u._id);
+
       query.$or = [
         { player: searchRegex },
         { logId: searchRegex },
         { screen: searchRegex },
-        { operatorName: searchRegex }
+        { operatorName: searchRegex },
+        ...(matchedUserIds.length > 0 ? [{ loggedBy: { $in: matchedUserIds } }] : []),
       ];
     }
 
-    // Populate user profile info (including photoUrl) for the staff member who logged the session
+    // Populate user profile info (including photoUrl & live handle) for the staff member who logged the session
     const logs = await ActivityLog.find(query)
-      .populate('loggedBy', 'name username email photoUrl role')
+      .populate('loggedBy', 'name username email photoUrl role isActive isArchived lastActive lastLogin')
       .sort({ timestamp: -1, createdAt: -1 })
       .select('-__v')
       .lean();
@@ -169,8 +201,9 @@ const getLogs = async (req, res) => {
       cost: log.cost,
       payment: log.payment,
       splitDetails: log.splitDetails || { cashAmount: 0, upiAmount: 0 },
-      loggedBy: log.loggedBy, // Now contains populated user object with photoUrl
-      operatorName: log.operatorName || log.loggedBy?.name || 'System Staff',
+      loggedBy: log.loggedBy, // Populated live User document via ObjectId
+      operatorName: log.loggedBy?.name || log.operatorName || 'System Staff',
+      operatorUsername: log.loggedBy?.username || null,
       startTime: log.startTime,
       endTime: log.endTime,
       time: log.timestamp
@@ -269,7 +302,8 @@ const getLogsByPlayer = async (req, res) => {
       payment: log.payment,
       splitDetails: log.splitDetails || { cashAmount: 0, upiAmount: 0 },
       loggedBy: log.loggedBy,
-      operatorName: log.operatorName || log.loggedBy?.name || 'System Staff',
+      operatorName: log.loggedBy?.name || log.operatorName || 'System Staff',
+      operatorUsername: log.loggedBy?.username || null,
       startTime: log.startTime,
       endTime: log.endTime,
       time: log.timestamp
@@ -306,6 +340,15 @@ const updateLog = async (req, res) => {
       });
     }
 
+    const previousSnapshot = {
+      player: log.player,
+      screen: log.screen,
+      duration: log.duration,
+      cost: log.cost,
+      payment: log.payment,
+      splitDetails: log.splitDetails,
+    };
+
     if (player !== undefined) log.player = player;
     if (screen !== undefined) log.screen = screen;
     if (duration !== undefined) log.duration = String(duration);
@@ -326,6 +369,28 @@ const updateLog = async (req, res) => {
       .populate('loggedBy', 'name username email photoUrl role')
       .lean();
 
+    logAppEvent({
+      req,
+      action: 'SESSION_LOG_EDITED',
+      category: 'logs',
+      severity: 'warning',
+      title: `Edited session log ${updatedLog.logId || updatedLog._id} (${updatedLog.player})`,
+      details: `Before: ₹${previousSnapshot.cost} (${previousSnapshot.payment}, ${previousSnapshot.duration}m on ${previousSnapshot.screen}) → After: ₹${updatedLog.cost} (${updatedLog.payment}, ${updatedLog.duration}m on ${updatedLog.screen})`,
+      targetId: updatedLog.logId || String(updatedLog._id),
+      targetModel: 'ActivityLog',
+      metadata: {
+        before: previousSnapshot,
+        after: {
+          player: updatedLog.player,
+          screen: updatedLog.screen,
+          duration: updatedLog.duration,
+          cost: updatedLog.cost,
+          payment: updatedLog.payment,
+          splitDetails: updatedLog.splitDetails,
+        },
+      },
+    });
+
     res.json({
       _id: updatedLog._id,
       id: updatedLog.logId,
@@ -336,7 +401,8 @@ const updateLog = async (req, res) => {
       payment: updatedLog.payment,
       splitDetails: updatedLog.splitDetails,
       loggedBy: updatedLog.loggedBy,
-      operatorName: updatedLog.operatorName || updatedLog.loggedBy?.name || 'System Staff',
+      operatorName: updatedLog.loggedBy?.name || updatedLog.operatorName || 'System Staff',
+      operatorUsername: updatedLog.loggedBy?.username || null,
       startTime: updatedLog.startTime,
       endTime: updatedLog.endTime,
       time: updatedLog.timestamp
@@ -369,7 +435,34 @@ const deleteLog = async (req, res) => {
       });
     }
 
+    const deletedSnapshot = {
+      _id: log._id,
+      logId: log.logId,
+      player: log.player,
+      screen: log.screen,
+      duration: log.duration,
+      cost: log.cost,
+      payment: log.payment,
+      splitDetails: log.splitDetails,
+      operatorName: log.operatorName,
+      timestamp: log.timestamp,
+    };
+
     await log.deleteOne();
+
+    logAppEvent({
+      req,
+      action: 'SESSION_LOG_DELETED',
+      category: 'logs',
+      severity: 'danger',
+      title: `Deleted session log ${deletedSnapshot.logId || deletedSnapshot._id} (${deletedSnapshot.player} · ₹${deletedSnapshot.cost})`,
+      details: `Removed ${deletedSnapshot.screen} session (${deletedSnapshot.duration}m, ${deletedSnapshot.payment}, ₹${deletedSnapshot.cost}) originally logged by ${deletedSnapshot.operatorName || 'Staff'}`,
+      targetId: deletedSnapshot.logId || String(deletedSnapshot._id),
+      targetModel: 'ActivityLog',
+      metadata: {
+        deletedRecord: deletedSnapshot,
+      },
+    });
 
     res.json({ message: 'Log entry removed successfully' });
   } catch (error) {

@@ -3,19 +3,59 @@ const mongoose = require('mongoose');
 
 const ServiceLogSchema = new mongoose.Schema(
   {
+    // Legacy & optional hardware link (null for general app activity / audit / error events)
     device: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: 'HardwareDevice',
-      required: true,
+      ref: 'Hardware',
+      default: null,
     },
     tagId: {
       type: String,
       required: true,
       uppercase: true,
+      trim: true,
+    },
+    // Developer Event & Audit Log fields
+    eventType: {
+      type: String,
+      uppercase: true,
+      trim: true,
+      default: 'SYSTEM_EVENT',
+    },
+    category: {
+      type: String,
+      enum: [
+        'logs',
+        'users',
+        'bookings',
+        'tasks',
+        'pricing',
+        'games',
+        'screens',
+        'hardware',
+        'auth',
+        'error',
+        'system',
+        'network',
+        'software',
+        'console',
+        'maintenance',
+      ],
+      default: 'system',
+    },
+    severity: {
+      type: String,
+      enum: ['info', 'warning', 'danger', 'critical', 'success'],
+      default: 'info',
+    },
+    priority: {
+      type: String,
+      enum: ['low', 'medium', 'high', 'critical'],
+      default: 'medium',
     },
     issueDescription: {
       type: String,
-      required: [true, 'Issue description is required'],
+      required: [true, 'Event or issue description is required'],
       trim: true,
     },
     actionTaken: {
@@ -23,10 +63,27 @@ const ServiceLogSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    actorName: {
+      type: String,
+      trim: true,
+      default: 'System',
+    },
     servicedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
+      default: null,
+    },
+    targetId: {
+      type: String,
+      default: null,
+    },
+    targetModel: {
+      type: String,
+      default: null,
+    },
+    metadata: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
     },
     cost: {
       type: Number,
@@ -35,8 +92,8 @@ const ServiceLogSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['reported', 'in_repair', 'resolved'],
-      default: 'reported',
+      enum: ['logged', 'reported', 'in_repair', 'resolved'],
+      default: 'logged',
     },
     resolvedAt: {
       type: Date,
@@ -48,6 +105,8 @@ const ServiceLogSchema = new mongoose.Schema(
   }
 );
 
-ServiceLogSchema.index({ device: 1, status: 1 });
+ServiceLogSchema.index({ createdAt: -1 });
+ServiceLogSchema.index({ category: 1, severity: 1 });
+ServiceLogSchema.index({ eventType: 1 });
 
 module.exports = mongoose.model('ServiceLog', ServiceLogSchema);

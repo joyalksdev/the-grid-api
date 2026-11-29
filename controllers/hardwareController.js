@@ -1,5 +1,7 @@
 // backend/controllers/hardwareController.js
 const Hardware = require('../models/HardwareDevice');
+const ServiceLog = require('../models/ServiceLog');
+const { getIO } = require('../socket');
 
 // @desc    Get all hardware items with filtering & search
 // @route   GET /api/hardware
@@ -112,6 +114,35 @@ const reportIssue = async (req, res) => {
     };
 
     await hardware.save();
+
+    // Also record in ServiceLog for Developer Tools & Analytics
+    if (req.user?._id) {
+      try {
+        const serviceLog = await ServiceLog.create({
+          device: hardware._id,
+          tagId: hardware.assetId || 'HW-ASSET',
+          category: 'hardware',
+          priority: ['low', 'medium', 'high', 'critical'].includes(priority)
+            ? priority
+            : 'medium',
+          issueDescription: description || 'Issue reported by staff',
+          actionTaken: `Flagged under ${category || 'General Hardware'}`,
+          servicedBy: req.user._id,
+          cost: 0,
+          status: 'reported',
+        });
+        const populated = await ServiceLog.findById(serviceLog._id)
+          .populate('device', 'name assetId category station status')
+          .populate('servicedBy', 'name username role photoUrl')
+          .lean();
+        try {
+          getIO().emit('service_log_created', populated);
+        } catch (_) {}
+      } catch (e) {
+        console.error('ServiceLog auto-create warning:', e.message);
+      }
+    }
+
     res.status(200).json({ message: 'Asset flagged for maintenance', hardware });
   } catch (error) {
     res.status(500).json({ message: error.message || 'Failed to report hardware issue' });
@@ -141,6 +172,60 @@ const resolveIssue = async (req, res) => {
     hardware.lastMaintenance = new Date();
 
     await hardware.save();
+
+    // Update any open ServiceLog for this device to resolved (or create one if none exists)
+    try {
+      const openLog = await ServiceLog.findOne({
+        device: hardware._id,
+        status: { $in: ['reported', 'in_repair'] },
+      }).sort({ createdAt: -1 });
+
+      const repairCost = Number(req.body.cost) >= 0 ? Number(req.body.cost) : 0;
+
+      if (openLog) {
+        openLog.status = 'resolved';
+        openLog.actionTaken = `${resolutionType || 'Serviced'}: ${
+          notes || 'Resolved and returned to active floor'
+        }`;
+        if (repairCost > 0) openLog.cost = repairCost;
+        openLog.resolvedAt = new Date();
+        if (req.user?._id) openLog.servicedBy = req.user._id;
+        await openLog.save();
+
+        const populated = await ServiceLog.findById(openLog._id)
+          .populate('device', 'name assetId category station status')
+          .populate('servicedBy', 'name username role photoUrl')
+          .lean();
+        try {
+          getIO().emit('service_log_updated', populated);
+        } catch (_) {}
+      } else if (req.user?._id) {
+        const createdLog = await ServiceLog.create({
+          device: hardware._id,
+          tagId: hardware.assetId || 'HW-ASSET',
+          category: 'maintenance',
+          priority: 'medium',
+          issueDescription: `Maintenance resolved on ${hardware.name}`,
+          actionTaken: `${resolutionType || 'Serviced'}: ${
+            notes || 'Resolved and reactivated'
+          }`,
+          servicedBy: req.user._id,
+          cost: repairCost,
+          status: 'resolved',
+          resolvedAt: new Date(),
+        });
+        const populated = await ServiceLog.findById(createdLog._id)
+          .populate('device', 'name assetId category station status')
+          .populate('servicedBy', 'name username role photoUrl')
+          .lean();
+        try {
+          getIO().emit('service_log_created', populated);
+        } catch (_) {}
+      }
+    } catch (e) {
+      console.error('ServiceLog auto-resolve warning:', e.message);
+    }
+
     res.status(200).json({ message: 'Hardware reactivated successfully', hardware });
   } catch (error) {
     res.status(500).json({ message: error.message || 'Failed to resolve hardware issue' });

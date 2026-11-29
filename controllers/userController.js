@@ -2,7 +2,8 @@
 const User = require('../models/User');
 const ActivityLog = require('../models/ActivityLog');
 const Task = require('../models/Task');
-const { getIO } = require('../socket');
+const { getIO, isUserOnline } = require('../socket');
+const { logAppEvent } = require('../utils/serviceLogger');
 
 // @desc    Get all users / staff members enriched with lastActive & session stats
 // @route   GET /api/users
@@ -53,6 +54,9 @@ const getUsers = async (req, res) => {
       }
     });
 
+    const TWO_MONTHS_MS = 60 * 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+
     const enrichedUsers = users.map((u) => {
       const idStr = String(u._id);
       const logInfo = logMap.get(idStr);
@@ -72,13 +76,30 @@ const getUsers = async (req, res) => {
       const mostRecentMs =
         candidateDates.length > 0 ? Math.max(...candidateDates) : null;
 
+      const createdMs = u.createdAt ? new Date(u.createdAt).getTime() : nowMs;
+      const referenceActivityMs = mostRecentMs || createdMs;
+      const isInactiveTwoMonths =
+        !isElevated &&
+        !isNaN(referenceActivityMs) &&
+        nowMs - referenceActivityMs >= TWO_MONTHS_MS;
+
+      const liveSocketOnline = !isElevated && isUserOnline(idStr);
+
       return {
         ...u,
+        isArchived: Boolean(u.isArchived),
+        archivedAt: u.archivedAt || null,
+        isInactiveTwoMonths,
+        isOnline: liveSocketOnline,
         lastActive: isElevated ? null : u.lastActive,
         lastLogin: isElevated ? null : u.lastLogin,
         lastActiveAt:
-          !isElevated && mostRecentMs
-            ? new Date(mostRecentMs).toISOString()
+          !isElevated
+            ? liveSocketOnline
+              ? new Date().toISOString()
+              : mostRecentMs
+                ? new Date(mostRecentMs).toISOString()
+                : null
             : null,
         sessionsLogged: logInfo?.sessionsLogged || 0,
         tasksCompleted: taskInfo?.tasksCompleted || 0,
@@ -140,6 +161,23 @@ const createUser = async (req, res) => {
       isActive: true,
     });
 
+    logAppEvent({
+      req,
+      action: 'USER_CREATED',
+      category: 'users',
+      severity: 'success',
+      title: `Created team account @${user.username} (${user.name})`,
+      details: `Role: ${user.role} · Email: ${user.email || 'None'}`,
+      targetId: user.userId || String(user._id),
+      targetModel: 'User',
+      metadata: {
+        userId: user.userId,
+        username: user.username,
+        name: user.name,
+        role: user.role,
+      },
+    });
+
     res.status(201).json({
       _id: user._id,
       userId: user.userId,
@@ -165,6 +203,13 @@ const updateUser = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
+    const beforeUser = {
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      isActive: user.isActive,
+    };
+
     user.name = req.body.name || user.name;
     user.email = req.body.email ? req.body.email.toLowerCase() : user.email;
     user.role = req.body.role || user.role;
@@ -174,11 +219,33 @@ const updateUser = async (req, res) => {
       user.isActive = req.body.isActive;
     }
 
-    if (req.body.password && req.body.password.trim() !== '') {
+    const passwordChanged = Boolean(req.body.password && req.body.password.trim() !== '');
+    if (passwordChanged) {
       user.password = req.body.password;
     }
 
     const updatedUser = await user.save();
+
+    logAppEvent({
+      req,
+      action: 'USER_UPDATED',
+      category: 'users',
+      severity: 'info',
+      title: `Updated member @${updatedUser.username || updatedUser.name}`,
+      details: `Role: ${beforeUser.role} → ${updatedUser.role} · Active: ${beforeUser.isActive} → ${updatedUser.isActive}${passwordChanged ? ' · Password reset' : ''}`,
+      targetId: String(updatedUser._id),
+      targetModel: 'User',
+      metadata: {
+        before: beforeUser,
+        after: {
+          name: updatedUser.name,
+          email: updatedUser.email,
+          role: updatedUser.role,
+          isActive: updatedUser.isActive,
+          passwordChanged,
+        },
+      },
+    });
 
     if (wasActive && !updatedUser.isActive) {
       try {
@@ -225,6 +292,22 @@ const toggleUserStatus = async (req, res) => {
     user.isActive = !user.isActive;
     await user.save();
 
+    logAppEvent({
+      req,
+      action: user.isActive ? 'USER_ACCESS_GRANTED' : 'USER_ACCESS_REVOKED',
+      category: 'users',
+      severity: user.isActive ? 'success' : 'warning',
+      title: `${user.isActive ? 'Granted' : 'Revoked'} workspace access for @${user.username || user.name}`,
+      details: `Account status changed to ${user.isActive ? 'active' : 'inactive'}`,
+      targetId: String(user._id),
+      targetModel: 'User',
+      metadata: {
+        username: user.username,
+        name: user.name,
+        isActive: user.isActive,
+      },
+    });
+
     if (!user.isActive) {
       try {
         getIO().to(`user_${user._id}`).emit('account_deactivated', {
@@ -244,7 +327,79 @@ const toggleUserStatus = async (req, res) => {
   }
 };
 
-// @desc    Delete user
+// @desc    Toggle user archive state (Preserves ObjectId references in Logs & Tasks)
+// @route   PATCH /api/users/:id/archive
+// @access  Private/Admin
+const toggleArchiveUser = async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id);
+
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    if (user._id.toString() === req.user?._id?.toString()) {
+      return res.status(400).json({ message: 'You cannot archive your own logged-in account' });
+    }
+
+    const nextArchived =
+      typeof req.body?.isArchived === 'boolean'
+        ? req.body.isArchived
+        : !user.isArchived;
+
+    user.isArchived = nextArchived;
+    if (nextArchived) {
+      user.archivedAt = new Date();
+      user.isActive = false;
+      user.status = 'inactive';
+    } else {
+      user.archivedAt = null;
+      user.isActive = true;
+      user.status = 'active';
+    }
+
+    await user.save();
+
+    logAppEvent({
+      req,
+      action: nextArchived ? 'USER_ARCHIVED' : 'USER_RESTORED',
+      category: 'users',
+      severity: nextArchived ? 'warning' : 'success',
+      title: `${nextArchived ? 'Archived' : 'Restored'} team member @${user.username || user.name} (${user.name})`,
+      details: nextArchived
+        ? 'Login revoked and moved to Archive while preserving historical ObjectId links'
+        : 'Restored to active workspace directory',
+      targetId: String(user._id),
+      targetModel: 'User',
+      metadata: {
+        username: user.username,
+        name: user.name,
+        role: user.role,
+        isArchived: user.isArchived,
+      },
+    });
+    if (nextArchived) {
+      try {
+        getIO().to(`user_${user._id}`).emit('account_deactivated', {
+          message: 'Your account has been archived by an administrator.',
+        });
+      } catch (err) {
+        console.error('Socket emit error:', err);
+      }
+    }
+
+    res.status(200).json({
+      message: nextArchived ? 'Member archived successfully' : 'Member restored to active directory',
+      isArchived: user.isArchived,
+      archivedAt: user.archivedAt,
+      isActive: user.isActive,
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message || 'Failed to update archive status' });
+  }
+};
+
+// @desc    Delete user (Soft-archives if user has any linked logs or tasks)
 // @route   DELETE /api/users/:id
 // @access  Private/Admin
 const deleteUser = async (req, res) => {
@@ -259,6 +414,39 @@ const deleteUser = async (req, res) => {
       return res.status(400).json({ message: 'You cannot delete your own logged-in account' });
     }
 
+    const [logCount, taskCount] = await Promise.all([
+      ActivityLog.countDocuments({ loggedBy: user._id }),
+      Task.countDocuments({
+        $or: [
+          { assignedTo: user._id },
+          { completedBy: user._id },
+          { createdBy: user._id },
+        ],
+      }),
+    ]);
+
+    if (logCount > 0 || taskCount > 0) {
+      user.isArchived = true;
+      user.archivedAt = new Date();
+      user.isActive = false;
+      user.status = 'inactive';
+      await user.save();
+
+      try {
+        getIO().to(`user_${user._id}`).emit('account_deactivated', {
+          message: 'Your account has been archived by an administrator.',
+        });
+      } catch (err) {
+        console.error('Socket emit error:', err);
+      }
+
+      return res.status(200).json({
+        message: 'User has linked logs/tasks and was safely archived instead of deleted',
+        archivedInstead: true,
+        isArchived: true,
+      });
+    }
+
     try {
       getIO().to(`user_${user._id}`).emit('account_deactivated', {
         message: 'Your account has been deleted by an administrator.',
@@ -267,7 +455,29 @@ const deleteUser = async (req, res) => {
       console.error('Socket emit error:', err);
     }
 
+    const deletedUserSnapshot = {
+      _id: user._id,
+      userId: user.userId,
+      username: user.username,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    };
+
     await user.deleteOne();
+
+    logAppEvent({
+      req,
+      action: 'USER_DELETED',
+      category: 'users',
+      severity: 'danger',
+      title: `Removed unlinked user account @${deletedUserSnapshot.username || deletedUserSnapshot.name}`,
+      details: `Account had 0 linked logs/tasks and was permanently removed`,
+      targetId: String(deletedUserSnapshot._id),
+      targetModel: 'User',
+      metadata: { deletedUser: deletedUserSnapshot },
+    });
+
     res.status(200).json({ message: 'User deleted successfully' });
   } catch (error) {
     res.status(500).json({ message: error.message || 'Failed to delete user' });
@@ -284,6 +494,9 @@ const updateUserProfile = async (req, res) => {
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
+
+    const previousUsername = user.username;
+    const previousName = user.name;
 
     if (req.body.name) user.name = req.body.name.trim();
     if (req.body.phone) user.phone = req.body.phone.trim();
@@ -305,6 +518,23 @@ const updateUserProfile = async (req, res) => {
     }
 
     const updatedUser = await user.save();
+
+    if (previousUsername !== updatedUser.username || previousName !== updatedUser.name) {
+      logAppEvent({
+        req,
+        action: 'USER_PROFILE_CHANGED',
+        category: 'users',
+        severity: 'info',
+        title: `Profile updated: @${previousUsername} → @${updatedUser.username} (${updatedUser.name})`,
+        details: `ObjectId ${updatedUser._id} retained across all historical logs`,
+        targetId: String(updatedUser._id),
+        targetModel: 'User',
+        metadata: {
+          before: { username: previousUsername, name: previousName },
+          after: { username: updatedUser.username, name: updatedUser.name },
+        },
+      });
+    }
 
     res.json({
       _id: updatedUser._id,
@@ -328,6 +558,7 @@ module.exports = {
   createUser,
   updateUser,
   toggleUserStatus,
+  toggleArchiveUser,
   deleteUser,
   updateUserProfile,
 };

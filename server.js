@@ -10,6 +10,7 @@ const hpp = require('hpp');
 const connectDB = require('./config/db');
 const { initSocket } = require('./socket');
 const initTaskScheduler = require('./jobs/taskScheduler');
+const { logAppEvent } = require('./utils/serviceLogger');
 const Waitlist = require('./models/Waitlist.js');
 const rateLimit = require('express-rate-limit');
 
@@ -141,6 +142,7 @@ app.use('/api/logs', require('./routes/logRoutes'));
 app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/tasks', require('./routes/taskRoutes'));
 app.use('/api/hardware', require('./routes/hardwareRoutes'));
+app.use('/api/service-logs', require('./routes/serviceLogRoutes'));
 app.use('/api/analytics', require('./routes/analyticsRoutes'));
 app.use('/api/notifications', require('./routes/notificationRoutes'));
 
@@ -199,7 +201,26 @@ app.use((err, req, res, next) => {
     return res.status(400).json({ error: messages.join(', ') });
   }
 
-  res.status(err.status || 500).json({
+  const statusCode = err.status || 500;
+  if (statusCode >= 500) {
+    logAppEvent({
+      req,
+      action: 'API_SERVER_ERROR',
+      category: 'error',
+      severity: 'critical',
+      title: `Backend 500 Error: ${err.message || 'Internal server error'}`,
+      details: `${req.method} ${req.originalUrl || req.url}`,
+      targetId: `${req.method}:${req.path}`,
+      targetModel: 'Server',
+      metadata: {
+        errorName: err.name,
+        message: err.message,
+        stack: err.stack ? String(err.stack).split('\n').slice(0, 8).join('\n') : undefined,
+      },
+    });
+  }
+
+  res.status(statusCode).json({
     error: err.message || 'Internal server error',
   });
 });

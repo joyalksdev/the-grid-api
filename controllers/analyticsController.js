@@ -1,5 +1,6 @@
 // backend/controllers/analyticsController.js
 const ActivityLog = require('../models/ActivityLog');
+const User = require('../models/User');
 const HardwareDevice = require('../models/HardwareDevice');
 const ServiceLog = require('../models/ServiceLog');
 const Task = require('../models/Task');
@@ -445,12 +446,14 @@ const getDashboardAnalytics = async (req, res, next) => {
       totalMins: p.totalMins
     }));
 
-    // 6. STAFF SALES & TRANSACTION PERFORMANCE (Split-aware)
+    // 6. STAFF SALES & TRANSACTION PERFORMANCE (ObjectId-linked & Split-aware)
     const staffPerformance = await ActivityLog.aggregate([
       { $match: logMatchQuery },
       {
         $group: {
-          _id: { $ifNull: ['$operatorName', 'System Staff'] },
+          _id: { $ifNull: ['$loggedBy', { $ifNull: ['$operatorName', 'System Staff'] }] },
+          loggedById: { $first: '$loggedBy' },
+          fallbackName: { $first: { $ifNull: ['$operatorName', 'System Staff'] } },
           totalRevenue: { $sum: '$cost' },
           sessionsLogged: { $sum: 1 },
           totalMinutes: { $sum: safeDurationExpr },
@@ -461,17 +464,37 @@ const getDashboardAnalytics = async (req, res, next) => {
       { $sort: { totalRevenue: -1 } }
     ]);
 
-    const staffAnalytics = staffPerformance.map((staff) => ({
-      name: staff._id,
-      totalRevenue: staff.totalRevenue,
-      sessionsLogged: staff.sessionsLogged,
-      totalMinutes: staff.totalMinutes,
-      avgPerSession: staff.sessionsLogged
-        ? Math.round(staff.totalRevenue / staff.sessionsLogged)
-        : 0,
-      cashCollected: staff.cashCollected,
-      upiCollected: staff.upiCollected
-    }));
+    const staffObjectIds = staffPerformance
+      .map((s) => s.loggedById)
+      .filter(Boolean);
+
+    const staffUsers =
+      staffObjectIds.length > 0
+        ? await User.find({ _id: { $in: staffObjectIds } })
+            .select('name username photoUrl role isArchived')
+            .lean()
+        : [];
+
+    const staffUserMap = new Map(staffUsers.map((u) => [String(u._id), u]));
+
+    const staffAnalytics = staffPerformance.map((staff) => {
+      const liveUser = staff.loggedById ? staffUserMap.get(String(staff.loggedById)) : null;
+      return {
+        userId: liveUser?._id || staff.loggedById || null,
+        name: liveUser?.name || staff.fallbackName || String(staff._id),
+        username: liveUser?.username || null,
+        photoUrl: liveUser?.photoUrl || null,
+        role: liveUser?.role || 'operator',
+        totalRevenue: staff.totalRevenue,
+        sessionsLogged: staff.sessionsLogged,
+        totalMinutes: staff.totalMinutes,
+        avgPerSession: staff.sessionsLogged
+          ? Math.round(staff.totalRevenue / staff.sessionsLogged)
+          : 0,
+        cashCollected: staff.cashCollected,
+        upiCollected: staff.upiCollected
+      };
+    });
 
     // 7. HARDWARE & SERVICE EXPENSES METRICS
     const serviceCostAgg = await ServiceLog.aggregate([

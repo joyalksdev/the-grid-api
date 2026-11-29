@@ -3,6 +3,7 @@ const User = require('../models/User');
 const Invite = require('../models/Invite');
 const { sendPasswordResetEmail } = require('../config/mailer');
 const jwt = require('jsonwebtoken');
+const { logAppEvent } = require('../utils/serviceLogger');
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -61,6 +62,18 @@ const login = async (req, res) => {
     const token = generateToken(user._id, user.role);
 
     res.cookie('token', token, cookieOptions);
+
+    logAppEvent({
+      req,
+      actor: user,
+      action: 'AUTH_LOGIN',
+      category: 'auth',
+      severity: 'info',
+      title: `Signed in: @${user.username || user.userId} (${user.name})`,
+      details: `Role: ${user.role}`,
+      targetId: String(user._id),
+      targetModel: 'User',
+    });
 
     res.json({
       token,
@@ -152,10 +165,56 @@ const register = async (req, res) => {
 };
 
 /**
- * @desc    Logout user / clear cookie
+ * @desc    Logout user / clear cookie & update live presence
  * @route   POST /api/auth/logout
  */
-const logout = (req, res) => {
+const logout = async (req, res) => {
+  try {
+    let userId = req.user?._id;
+    if (!userId) {
+      let token = null;
+      if (
+        req.headers.authorization &&
+        req.headers.authorization.startsWith('Bearer')
+      ) {
+        token = req.headers.authorization.split(' ')[1];
+      } else if (req.cookies && req.cookies.token) {
+        token = req.cookies.token;
+      }
+      if (token) {
+        try {
+          const decoded = jwt.verify(
+            token,
+            process.env.JWT_SECRET || 'fallback_secret_key'
+          );
+          userId = decoded.id;
+        } catch (_) {}
+      }
+    }
+
+    if (userId) {
+      const { markUserOffline } = require('../socket');
+      await markUserOffline(String(userId), 'logout');
+      const loggedOutUser = await User.findById(userId)
+        .select('name username role')
+        .lean()
+        .catch(() => null);
+      if (loggedOutUser) {
+        logAppEvent({
+          req,
+          actor: loggedOutUser,
+          action: 'AUTH_LOGOUT',
+          category: 'auth',
+          severity: 'info',
+          title: `Signed out: @${loggedOutUser.username || loggedOutUser.name}`,
+          details: `Session terminated cleanly`,
+          targetId: String(userId),
+          targetModel: 'User',
+        });
+      }
+    }
+  } catch (_) {}
+
   res.cookie('token', '', {
     ...cookieOptions,
     expires: new Date(0),
@@ -194,6 +253,17 @@ const inviteUser = async (req, res) => {
       role: role || 'staff',
       expiresAt,
       createdBy: req.user?._id,
+    });
+
+    logAppEvent({
+      req,
+      action: 'INVITE_GENERATED',
+      category: 'auth',
+      severity: 'info',
+      title: `Generated onboarding invite link ${displayToken}`,
+      details: `Role: ${newInvite.role} · Expires in ${hours}h`,
+      targetId: displayToken,
+      targetModel: 'Invite',
     });
 
     const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
@@ -252,7 +322,19 @@ const getInvites = async (req, res) => {
  */
 const revokeInvite = async (req, res) => {
   try {
-    await Invite.findByIdAndDelete(req.params.id);
+    const rev = await Invite.findByIdAndDelete(req.params.id);
+    if (rev) {
+      logAppEvent({
+        req,
+        action: 'INVITE_REVOKED',
+        category: 'auth',
+        severity: 'warning',
+        title: `Revoked invite token ${rev.displayToken}`,
+        details: `Role: ${rev.role}`,
+        targetId: rev.displayToken,
+        targetModel: 'Invite',
+      });
+    }
     res.status(200).json({ success: true, message: 'Invite token revoked successfully' });
   } catch (error) {
     res.status(500).json({ message: 'Failed to revoke invite token' });
@@ -361,6 +443,18 @@ const completeOnboarding = async (req, res) => {
     // Mark invite as used / consumed
     invite.isUsed = true;
     await invite.save();
+
+    logAppEvent({
+      req,
+      actor: newUser,
+      action: 'USER_ONBOARDED',
+      category: 'users',
+      severity: 'success',
+      title: `New member completed onboarding: @${newUser.username} (${newUser.name})`,
+      details: `Role: ${newUser.role} · Invite: ${invite.displayToken} · Awaiting admin approval`,
+      targetId: String(newUser._id),
+      targetModel: 'User',
+    });
 
     // Emit Socket.io Event to Admins that a new user completed onboarding
     try {
