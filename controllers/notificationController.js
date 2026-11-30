@@ -1,9 +1,15 @@
 // backend/controllers/notificationController.js
 const Notification = require('../models/Notification');
+const PushSubscription = require('../models/PushSubscription');
 const { getIO } = require('../socket');
+const {
+  getPublicVapidKey,
+  sendBackgroundPushNotification,
+} = require('../utils/webPushService');
 
 /**
- * Helper to create a notification in MongoDB and broadcast via Socket.IO
+ * Helper to create a notification in MongoDB, broadcast via Socket.IO,
+ * AND send a background Web Push notification (for iOS/Android when app is closed)
  */
 const createAndEmitNotification = async ({
   title,
@@ -41,6 +47,15 @@ const createAndEmitNotification = async ({
     } catch (_) {
       // Socket not yet initialized
     }
+
+    // Dispatch background Web Push notification so closed iOS / Android PWA devices wake up
+    sendBackgroundPushNotification({
+      title,
+      body: message,
+      url: actionUrl || '/',
+      tag: `notif-${notification._id}`,
+      priority,
+    }).catch(() => {});
 
     return notification;
   } catch (err) {
@@ -253,6 +268,67 @@ const deleteNotification = async (req, res) => {
   }
 };
 
+// @desc    Get public VAPID key for Web Push subscription
+// @route   GET /api/notifications/push-key
+const getPushPublicKey = async (req, res) => {
+  try {
+    const publicKey = await getPublicVapidKey();
+    res.json({ publicKey });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to retrieve push public key' });
+  }
+};
+
+// @desc    Save or update device Web Push subscription for background notifications
+// @route   POST /api/notifications/push-subscribe
+const subscribePush = async (req, res) => {
+  try {
+    const { subscription, platform, userAgent } = req.body || {};
+    if (
+      !subscription ||
+      !subscription.endpoint ||
+      !subscription.keys?.p256dh ||
+      !subscription.keys?.auth
+    ) {
+      return res.status(400).json({ error: 'Invalid push subscription payload' });
+    }
+
+    const saved = await PushSubscription.findOneAndUpdate(
+      { endpoint: subscription.endpoint },
+      {
+        user: req.user._id,
+        endpoint: subscription.endpoint,
+        keys: {
+          p256dh: subscription.keys.p256dh,
+          auth: subscription.keys.auth,
+        },
+        platform: platform || 'web',
+        userAgent: userAgent || req.headers['user-agent'] || '',
+      },
+      { upsert: true, new: true }
+    );
+
+    res.status(201).json({ ok: true, id: saved._id });
+  } catch (error) {
+    console.error('Push subscribe error:', error.message);
+    res.status(500).json({ error: 'Failed to register push subscription' });
+  }
+};
+
+// @desc    Remove device Web Push subscription
+// @route   POST /api/notifications/push-unsubscribe
+const unsubscribePush = async (req, res) => {
+  try {
+    const { endpoint } = req.body || {};
+    if (endpoint) {
+      await PushSubscription.deleteOne({ endpoint });
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to unsubscribe push' });
+  }
+};
+
 module.exports = {
   createAndEmitNotification,
   getNotifications,
@@ -261,4 +337,7 @@ module.exports = {
   markAllNotificationsRead,
   acknowledgeNotification,
   deleteNotification,
+  getPushPublicKey,
+  subscribePush,
+  unsubscribePush,
 };

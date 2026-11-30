@@ -2,9 +2,15 @@
 const cron = require('node-cron');
 const Task = require('../models/Task');
 const Booking = require('../models/Booking');
+const Screen = require('../models/Screen');
 const { getIO, releaseSlotLock } = require('../socket');
+const { sendBackgroundPushNotification } = require('../utils/webPushService');
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000; // UTC+5:30
+
+// In-memory trackers for background push alerts on active console sessions
+const pushedFiveMinWarnings = new Set();
+const pushedTimeUpAlerts = new Set();
 
 /**
  * Returns the exact UTC Date corresponding to 00:00:00.000 today in Asia/Kolkata (IST),
@@ -173,6 +179,14 @@ const initTaskScheduler = () => {
               });
             }
           } catch (_) {}
+
+          sendBackgroundPushNotification({
+            title: `Scheduled Task Due · ${task.title}`,
+            body: task.description || 'A scheduled floor task is now due.',
+            url: '/tasks',
+            tag: `task-due-${task._id}`,
+            priority: task.priority === 'urgent' ? 'critical' : 'important',
+          }).catch(() => {});
         }
       } catch (error) {
         console.error('Error checking scheduled task timers:', error);
@@ -231,6 +245,57 @@ const initTaskScheduler = () => {
       timezone: 'Asia/Kolkata',
     }
   );
+
+  // 4. Every 30s Check for Active Station Session Ending Warnings (5m left) & Time-Up Push Alerts
+  // Ensures iOS & Android devices receive push notifications even when the app is completely closed
+  setInterval(async () => {
+    try {
+      const occupiedScreens = await Screen.find({
+        status: 'occupied',
+        'activeSession.endTime': { $ne: null },
+      }).lean();
+
+      const nowMs = Date.now();
+      const FIVE_MINS_MS = 5 * 60 * 1000;
+
+      for (const scr of occupiedScreens) {
+        const endMs = new Date(scr.activeSession.endTime).getTime();
+        if (isNaN(endMs)) continue;
+
+        const remainingMs = endMs - nowMs;
+        const player = scr.activeSession.player || 'Player';
+        const sessionKey = `${scr.screenId || scr._id}_${endMs}`;
+
+        // 5-Minute Warning Push
+        if (
+          remainingMs > 0 &&
+          remainingMs <= FIVE_MINS_MS &&
+          !pushedFiveMinWarnings.has(sessionKey)
+        ) {
+          pushedFiveMinWarnings.add(sessionKey);
+          sendBackgroundPushNotification({
+            title: `Ending Soon · ${scr.name}`,
+            body: `${player}'s session on ${scr.name} has 5 minutes remaining.`,
+            url: '/screens',
+            tag: `warn-${sessionKey}`,
+            priority: 'important',
+          }).catch(() => {});
+        }
+
+        // Time-Up Checkout Push
+        if (remainingMs <= 0 && !pushedTimeUpAlerts.has(sessionKey)) {
+          pushedTimeUpAlerts.add(sessionKey);
+          sendBackgroundPushNotification({
+            title: `Time Up · ${scr.name}`,
+            body: `${player}'s session on ${scr.name} has finished and is ready for checkout.`,
+            url: '/screens',
+            tag: `timeup-${sessionKey}`,
+            priority: 'critical',
+          }).catch(() => {});
+        }
+      }
+    } catch (_) {}
+  }, 30000);
 };
 
 module.exports = initTaskScheduler;

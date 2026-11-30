@@ -4,6 +4,7 @@ const ActivityLog = require('../models/ActivityLog');
 const { calculateSessionCost, getPlayersCount, normalizeModeName } = require('../config/pricing');
 const { getIO } = require('../socket');
 const { logAppEvent } = require('../utils/serviceLogger');
+const { sendBackgroundPushNotification } = require('../utils/webPushService');
 
 /**
  * Helper to generate the next sequential logId
@@ -79,6 +80,13 @@ const startSession = async (req, res, next) => {
 
     getIO().emit('screen_updated', screen);
 
+    sendBackgroundPushNotification({
+      title: `Session Started · ${screen.name}`,
+      body: `${screen.activeSession.player} started ${duration}m (${normalizedMode}) on ${screen.name}.`,
+      url: '/screens',
+      tag: `session-start-${screenId}`,
+    }).catch(() => {});
+
     logAppEvent({
       req,
       action: 'STATION_SESSION_STARTED',
@@ -135,6 +143,13 @@ const extendSession = async (req, res, next) => {
     await screen.save();
 
     getIO().emit('screen_updated', screen);
+
+    sendBackgroundPushNotification({
+      title: `Session Extended · ${screen.name}`,
+      body: `+${additionalMinutes}m added for ${screen.activeSession.player} on ${screen.name}.`,
+      url: '/screens',
+      tag: `session-ext-${screenId}`,
+    }).catch(() => {});
 
     logAppEvent({
       req,
@@ -259,6 +274,13 @@ const checkoutSession = async (req, res, next) => {
 
     getIO().emit('screen_updated', screen);
     getIO().emit('log_added', formattedLog);
+
+    sendBackgroundPushNotification({
+      title: `${screen.name} Checked Out (${logId})`,
+      body: `${activeSessionData.player} checked out · ₹${finalAmount} (${normalizedPayment}).`,
+      url: '/logs',
+      tag: `session-checkout-${screenId}`,
+    }).catch(() => {});
 
     logAppEvent({
       req,
