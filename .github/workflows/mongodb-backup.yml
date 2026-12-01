@@ -1,0 +1,149 @@
+name: MongoDB Nightly Backup
+
+on:
+  schedule:
+    # Runs every night at 3:30 AM IST (22:00 UTC)
+    - cron: "0 22 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional label (e.g. pre-migration)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mongodb-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Dump MongoDB & Upload to Backblaze B2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Validate required secrets
+        env:
+          MONGO_BACKUP_URI: ${{ secrets.MONGO_BACKUP_URI }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+        run: |
+          missing=0
+          for var in MONGO_BACKUP_URI S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY S3_ENDPOINT S3_BUCKET_NAME; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Missing required GitHub secret: $var"
+              missing=1
+            fi
+          done
+          if [ "$missing" -eq 1 ]; then
+            exit 1
+          fi
+          echo "All 5 required backup secrets are present."
+
+      - name: Install MongoDB Database Tools (mongodump)
+        run: |
+          curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc \
+            | sudo gpg -o /usr/share/keyrings/mongodb-server-8.0.gpg --dearmor
+          echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/8.0 multiverse" \
+            | sudo tee /etc/apt/sources.list.d/mongodb-org-8.0.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mongodb-database-tools
+          mongodump --version
+
+      - name: Run mongodump (gzipped archive)
+        id: dump
+        env:
+          MONGO_BACKUP_URI: ${{ secrets.MONGO_BACKUP_URI }}
+          MANUAL_TAG: ${{ inputs.tag }}
+        run: |
+          TIMESTAMP=$(TZ='Asia/Kolkata' date +%Y-%m-%d_%H-%M-%S)
+          DAY_OF_MONTH=$(TZ='Asia/Kolkata' date +%d)
+
+          # Sanitize optional manual label (letters, digits, hyphens, underscores only)
+          CLEAN_TAG=$(echo "$MANUAL_TAG" | tr -cd '[:alnum:]-_' | cut -c1-32)
+          if [ -n "$CLEAN_TAG" ]; then
+            FILENAME="grid-backup-${TIMESTAMP}-IST-${CLEAN_TAG}.archive.gz"
+          else
+            FILENAME="grid-backup-${TIMESTAMP}-IST.archive.gz"
+          fi
+
+          BACKUP_PATH="/tmp/${FILENAME}"
+          echo "Starting mongodump -> ${FILENAME}"
+          mongodump --uri="$MONGO_BACKUP_URI" --archive="$BACKUP_PATH" --gzip
+
+          if [ ! -s "$BACKUP_PATH" ]; then
+            echo "::error::Backup archive is missing or empty!"
+            exit 1
+          fi
+
+          FILE_SIZE=$(du -h "$BACKUP_PATH" | cut -f1)
+          echo "Archive created successfully (${FILE_SIZE})"
+
+          echo "filename=${FILENAME}" >> "$GITHUB_OUTPUT"
+          echo "backup_path=${BACKUP_PATH}" >> "$GITHUB_OUTPUT"
+          echo "file_size=${FILE_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "day_of_month=${DAY_OF_MONTH}" >> "$GITHUB_OUTPUT"
+          echo "timestamp=${TIMESTAMP} IST" >> "$GITHUB_OUTPUT"
+
+      - name: Upload archive to Backblaze B2 (S3-compatible)
+        id: upload
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          # Required for AWS CLI v2 compatibility with Backblaze B2 / Cloudflare R2
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          # Strip any accidental trailing slash from S3_ENDPOINT
+          ENDPOINT="${S3_ENDPOINT%/}"
+
+          # Auto-detect Backblaze B2 region from endpoint (e.g. https://s3.us-east-005.backblazeb2.com -> us-east-005)
+          REGION=$(echo "$ENDPOINT" | sed -nE 's|^https?://s3\.([^.]+)\.backblazeb2\.com.*|\1|p')
+          export AWS_DEFAULT_REGION="${REGION:-us-east-1}"
+
+          FILENAME="${{ steps.dump.outputs.filename }}"
+          BACKUP_PATH="${{ steps.dump.outputs.backup_path }}"
+          DAY_OF_MONTH="${{ steps.dump.outputs.day_of_month }}"
+
+          DAILY_DEST="s3://${S3_BUCKET_NAME}/daily/${FILENAME}"
+          echo "Uploading to ${DAILY_DEST} (region: ${AWS_DEFAULT_REGION})..."
+          aws s3 cp "$BACKUP_PATH" "$DAILY_DEST" --endpoint-url "$ENDPOINT" --only-show-errors
+
+          MONTHLY_SAVED="no"
+          if [ "$DAY_OF_MONTH" = "01" ] && [ "${{ github.event_name }}" = "schedule" ]; then
+            MONTHLY_DEST="s3://${S3_BUCKET_NAME}/monthly/${FILENAME}"
+            echo "1st of the month — saving monthly snapshot to ${MONTHLY_DEST}..."
+            aws s3 cp "$BACKUP_PATH" "$MONTHLY_DEST" --endpoint-url "$ENDPOINT" --only-show-errors
+            MONTHLY_SAVED="yes"
+          fi
+
+          echo "daily_dest=daily/${FILENAME}" >> "$GITHUB_OUTPUT"
+          echo "monthly_saved=${MONTHLY_SAVED}" >> "$GITHUB_OUTPUT"
+          echo "Backup uploaded successfully."
+
+      - name: Cleanup temporary archive
+        if: always()
+        run: |
+          rm -f /tmp/grid-backup-*.archive.gz
+
+      - name: Write backup summary
+        if: success()
+        run: |
+          {
+            echo "## MongoDB Backup Completed"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| **Timestamp** | ${{ steps.dump.outputs.timestamp }} |"
+            echo "| **File** | \`${{ steps.dump.outputs.filename }}\` |"
+            echo "| **Size** | ${{ steps.dump.outputs.file_size }} |"
+            echo "| **Bucket Path** | \`${{ steps.upload.outputs.daily_dest }}\` |"
+            echo "| **Monthly Copy** | ${{ steps.upload.outputs.monthly_saved }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
