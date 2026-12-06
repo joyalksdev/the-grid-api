@@ -1,4 +1,4 @@
-// backend/controllers/publicController.js
+// backend/controllers/publicController.js — Unauthenticated endpoints for the public website (config, availability, pricing, tickets)
 const crypto = require('crypto');
 const Booking = require('../models/Booking');
 const Customer = require('../models/Customer');
@@ -76,6 +76,7 @@ const getPublicAvailability = async (req, res) => {
   try {
     const date = req.query.date || new Date().toISOString().split('T')[0];
 
+    // Treat pending online checkouts from the last 15 mins as locked (matches taskScheduler expiry cleanup)
     const cutoff = new Date(Date.now() - 15 * 60 * 1000);
     const [screens, bookings] = await Promise.all([
       ensureScreensExist(),

@@ -1,4 +1,4 @@
-// backend/middleware/authMiddleware.js
+// backend/middleware/authMiddleware.js — Staff JWT auth (Bearer header or HttpOnly cookie), instant deactivation check & RBAC
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 

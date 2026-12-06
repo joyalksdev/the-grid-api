@@ -1,4 +1,5 @@
-// backend/socket.js
+// backend/socket.js — Socket.IO server managing live staff presence, 5-min booking slot locks, and floor broadcasts
+// Note: onlineUsers and slotLocks live in Node memory (fine for a single Hostinger instance; use Redis if scaling out).
 const { Server } = require('socket.io');
 const User = require('./models/User');
 

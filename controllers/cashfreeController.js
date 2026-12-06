@@ -1,4 +1,6 @@
-// backend/controllers/cashfreeController.js
+// backend/controllers/cashfreeController.js — Cashfree online checkout flow:
+// 1) createPaymentOrder creates a pending Booking + Cashfree order
+// 2) verifyPaymentOrder (client return) & handleCashfreeWebhook (server callback) both idempotently finalize paid bookings
 const crypto = require('crypto');
 const Booking = require('../models/Booking');
 const Customer = require('../models/Customer');
@@ -261,6 +263,7 @@ const handleCashfreeWebhook = async (req, res) => {
     const timestamp = req.headers['x-webhook-timestamp'];
     const rawBody = req.rawBody;
 
+    // Verify Cashfree HMAC signature using req.rawBody captured by express.json() in server.js
     if (signature && timestamp && rawBody) {
       const isValid = verifyCashfreeWebhookSignature(
         signature,

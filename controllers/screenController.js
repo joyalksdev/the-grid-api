@@ -1,4 +1,4 @@
-// controllers/screenController.js
+// controllers/screenController.js — Live lounge station lifecycle (start, extend, checkout -> ActivityLog + Socket + Web Push)
 const Screen = require('../models/Screen');
 const ActivityLog = require('../models/ActivityLog');
 const { calculateSessionCost, getPlayersCount, normalizeModeName } = require('../config/pricing');
@@ -193,6 +193,7 @@ const checkoutSession = async (req, res, next) => {
       return res.status(400).json({ error: 'No active session to checkout' });
     }
 
+    // Snapshot activeSession before clearing it on Screen so ActivityLog & Socket payload retain full session data
     const activeSessionData = screen.activeSession.toObject
       ? screen.activeSession.toObject()
       : { ...screen.activeSession };

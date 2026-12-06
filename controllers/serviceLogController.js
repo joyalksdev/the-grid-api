@@ -10,6 +10,7 @@ const Notification = require('../models/Notification');
 const { getIO, getOnlineUserIds, getActiveSlotLocks } = require('../socket');
 const { ensureDailyTaskRollover } = require('../jobs/taskScheduler');
 const { logAppEvent } = require('../utils/serviceLogger');
+const { version: APP_VERSION } = require('../package.json');
 
 /**
  * @desc    Get all developer audit / activity / error logs with filtering
@@ -378,6 +379,7 @@ const getDeveloperTelemetry = async (req, res) => {
     res.status(200).json({
       runtime: {
         status: 'healthy',
+        apiVersion: APP_VERSION,
         uptimeSeconds: Math.floor(process.uptime()),
         nodeVersion: process.version,
         mongoState:

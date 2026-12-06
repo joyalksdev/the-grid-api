@@ -1,4 +1,4 @@
-// backend/controllers/bookingController.js
+// backend/controllers/bookingController.js — Staff/admin booking CRUD, approvals, extensions, refunds & slot overlap checks
 const crypto = require('crypto');
 const Booking = require('../models/Booking');
 const Screen = require('../models/Screen');
@@ -21,6 +21,7 @@ function timeToMinutes(timeStr) {
   return (hours || 0) * 60 + (minutes || 0);
 }
 
+// Returns true if two [start, start + duration) time intervals on the same day overlap
 function checkTimeOverlap(start1, dur1, start2, dur2) {
   const s1 = timeToMinutes(start1);
   const e1 = s1 + Number(dur1);
