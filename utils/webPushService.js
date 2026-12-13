@@ -2,9 +2,33 @@
 const webpush = require('web-push');
 const PushSubscription = require('../models/PushSubscription');
 const VapidConfig = require('../models/VapidConfig');
+const BrandSettings = require('../models/BrandSettings');
 
 let vapidKeysCache = null;
 let initialized = false;
+let brandIconCache = { url: '/logo.png', expiresAt: 0 };
+
+function clearBrandIconCache() {
+  brandIconCache = { url: '/logo.png', expiresAt: 0 };
+}
+
+async function getActivePushIconUrl() {
+  const now = Date.now();
+  if (brandIconCache.expiresAt > now && brandIconCache.url) {
+    return brandIconCache.url;
+  }
+  try {
+    const brand = await BrandSettings.findOne({ key: 'default' })
+      .select('appIconUrl logoUrl faviconUrl')
+      .lean();
+    const resolved =
+      brand?.appIconUrl || brand?.logoUrl || brand?.faviconUrl || '/logo.png';
+    brandIconCache = { url: resolved, expiresAt: now + 60 * 1000 };
+    return resolved;
+  } catch {
+    return '/logo.png';
+  }
+}
 
 /**
  * Ensures VAPID keys exist (uses env vars if provided, or auto-generates and stores in MongoDB once)
@@ -50,9 +74,8 @@ async function getPublicVapidKey() {
 }
 
 /**
- * Sends a native background Web Push notification to all subscribed devices
- * (or to specific userIds if targetUserIds is provided).
- * Works on iOS (16.4+ Home Screen Web Apps) and Android even when the app is completely closed.
+ * Sends a native background Web Push notification ONLY to active, non-archived authenticated staff/admin devices.
+ * Automatically purges orphaned/deactivated/revoked subscriptions and deduplicates by endpoint.
  */
 async function sendBackgroundPushNotification({
   title,
@@ -70,8 +93,40 @@ async function sendBackgroundPushNotification({
       query.user = { $in: targetUserIds };
     }
 
-    const subscriptions = await PushSubscription.find(query).lean();
+    const rawSubscriptions = await PushSubscription.find(query)
+      .populate('user', 'isActive isArchived status')
+      .lean();
+    if (!rawSubscriptions.length) return { sent: 0 };
+
+    const staleIds = [];
+    const uniqueByEndpoint = new Map();
+
+    for (const sub of rawSubscriptions) {
+      const u = sub.user;
+      const isAuthorizedActiveUser =
+        Boolean(u) &&
+        u.isActive !== false &&
+        u.isArchived !== true &&
+        u.status !== 'inactive';
+
+      if (!isAuthorizedActiveUser) {
+        staleIds.push(sub._id);
+        continue;
+      }
+
+      if (sub.endpoint && !uniqueByEndpoint.has(sub.endpoint)) {
+        uniqueByEndpoint.set(sub.endpoint, sub);
+      }
+    }
+
+    if (staleIds.length > 0) {
+      PushSubscription.deleteMany({ _id: { $in: staleIds } }).catch(() => {});
+    }
+
+    const subscriptions = Array.from(uniqueByEndpoint.values());
     if (!subscriptions.length) return { sent: 0 };
+
+    const iconUrl = await getActivePushIconUrl();
 
     const payload = JSON.stringify({
       title: title || 'The Grid — Console Alert',
@@ -79,8 +134,8 @@ async function sendBackgroundPushNotification({
       url: url || '/',
       tag: tag || `grid-${Date.now()}`,
       priority,
-      icon: '/logo.png',
-      badge: '/logo.png',
+      icon: iconUrl,
+      badge: iconUrl,
       timestamp: Date.now(),
     });
 
@@ -126,4 +181,5 @@ module.exports = {
   ensureVapidInitialized,
   getPublicVapidKey,
   sendBackgroundPushNotification,
+  clearBrandIconCache,
 };

@@ -283,6 +283,9 @@ const getPushPublicKey = async (req, res) => {
 // @route   POST /api/notifications/push-subscribe
 const subscribePush = async (req, res) => {
   try {
+    if (!req.user || req.user.isActive === false || req.user.isArchived === true) {
+      return res.status(403).json({ error: 'Only active authenticated accounts may subscribe to push alerts.' });
+    }
     const { subscription, platform, userAgent } = req.body || {};
     if (
       !subscription ||

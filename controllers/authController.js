@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const User = require('../models/User');
 const Invite = require('../models/Invite');
+const PushSubscription = require('../models/PushSubscription');
 const { sendPasswordResetEmail } = require('../config/mailer');
 const jwt = require('jsonwebtoken');
 const { logAppEvent } = require('../utils/serviceLogger');
@@ -190,6 +191,11 @@ const logout = async (req, res) => {
           userId = decoded.id;
         } catch (_) {}
       }
+    }
+
+    const pushEndpoint = req.body?.pushEndpoint;
+    if (pushEndpoint && typeof pushEndpoint === 'string') {
+      await PushSubscription.deleteOne({ endpoint: pushEndpoint }).catch(() => {});
     }
 
     if (userId) {

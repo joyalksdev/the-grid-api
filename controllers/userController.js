@@ -2,6 +2,7 @@
 const User = require('../models/User');
 const ActivityLog = require('../models/ActivityLog');
 const Task = require('../models/Task');
+const PushSubscription = require('../models/PushSubscription');
 const { getIO, isUserOnline } = require('../socket');
 const { logAppEvent } = require('../utils/serviceLogger');
 
@@ -248,6 +249,7 @@ const updateUser = async (req, res) => {
     });
 
     if (wasActive && !updatedUser.isActive) {
+      await PushSubscription.deleteMany({ user: updatedUser._id }).catch(() => {});
       try {
         getIO().to(`user_${updatedUser._id}`).emit('account_deactivated', {
           message: 'Your account has been deactivated by an administrator.',
@@ -309,6 +311,7 @@ const toggleUserStatus = async (req, res) => {
     });
 
     if (!user.isActive) {
+      await PushSubscription.deleteMany({ user: user._id }).catch(() => {});
       try {
         getIO().to(`user_${user._id}`).emit('account_deactivated', {
           message: 'Your account status has been changed to inactive by an admin.',
@@ -379,6 +382,7 @@ const toggleArchiveUser = async (req, res) => {
       },
     });
     if (nextArchived) {
+      await PushSubscription.deleteMany({ user: user._id }).catch(() => {});
       try {
         getIO().to(`user_${user._id}`).emit('account_deactivated', {
           message: 'Your account has been archived by an administrator.',
@@ -431,6 +435,7 @@ const deleteUser = async (req, res) => {
       user.isActive = false;
       user.status = 'inactive';
       await user.save();
+      await PushSubscription.deleteMany({ user: user._id }).catch(() => {});
 
       try {
         getIO().to(`user_${user._id}`).emit('account_deactivated', {
@@ -464,6 +469,7 @@ const deleteUser = async (req, res) => {
       role: user.role,
     };
 
+    await PushSubscription.deleteMany({ user: user._id }).catch(() => {});
     await user.deleteOne();
 
     logAppEvent({

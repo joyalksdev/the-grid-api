@@ -104,6 +104,29 @@ app.use(
   })
 );
 
+// Anti-Indexing & AI Bot / Crawler Shield for Private Operations API
+const BLOCKED_AI_BOT_UA =
+  /\b(GPTBot|ChatGPT-User|OAI-SearchBot|ClaudeBot|Claude-Web|anthropic-ai|Google-Extended|GoogleOther|PerplexityBot|Perplexity-User|CCBot|Bytespider|Meta-ExternalAgent|Meta-ExternalFetcher|FacebookBot|Applebot-Extended|Amazonbot|cohere-ai|Diffbot|Omgilibot|YouBot|Timpibot|DuckAssistBot|AhrefsBot|SemrushBot|MJ12bot|DotBot|BLEXBot|DataForSeoBot|Scrapy)\b/i;
+
+app.use((req, res, next) => {
+  res.setHeader(
+    'X-Robots-Tag',
+    'noindex, nofollow, noarchive, nosnippet, noimageindex, noai, noimageai'
+  );
+  res.setHeader('Referrer-Policy', 'no-referrer');
+
+  const ua = String(req.headers['user-agent'] || '');
+  if (ua && BLOCKED_AI_BOT_UA.test(ua)) {
+    return res.status(403).json({ error: 'Automated crawlers and AI bots are not permitted.' });
+  }
+  next();
+});
+
+app.get('/robots.txt', (req, res) => {
+  res.type('text/plain');
+  res.send('User-agent: *\nDisallow: /\n');
+});
+
 // 1. Apply Global Rate Limiter to all incoming API traffic
 app.use('/api', globalLimiter);
 
@@ -149,6 +172,7 @@ app.use('/api/hardware', require('./routes/hardwareRoutes'));
 app.use('/api/service-logs', require('./routes/serviceLogRoutes'));
 app.use('/api/analytics', require('./routes/analyticsRoutes'));
 app.use('/api/notifications', require('./routes/notificationRoutes'));
+app.use('/api/branding', require('./routes/brandingRoutes'));
 
 
 

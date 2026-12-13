@@ -25,6 +25,36 @@ const getNextLogId = async () => {
 };
 
 /**
+ * Helper to normalize payment type labels consistently across prepay & checkout
+ */
+const normalizePaymentType = (paymentType) => {
+  if (!paymentType) return 'Cash';
+  const lower = String(paymentType).toLowerCase();
+  if (lower.includes('split')) return 'Split';
+  if (lower.includes('upi') || lower.includes('gpay')) return 'UPI';
+  if (lower.includes('card')) return 'Card';
+  return 'Cash';
+};
+
+/**
+ * Helper to parse and validate split breakdown when paymentType is 'Split'
+ */
+const parseSplitBreakdown = (normalizedPayment, splitDetails, totalAmount) => {
+  if (normalizedPayment !== 'Split') {
+    return { valid: true, splitDetails: { cashAmount: 0, upiAmount: 0 } };
+  }
+  const cash = Number(splitDetails?.cashAmount || 0);
+  const upi = Number(splitDetails?.upiAmount || 0);
+  if (!Number.isFinite(cash) || !Number.isFinite(upi) || cash < 0 || upi < 0 || cash + upi !== totalAmount) {
+    return {
+      valid: false,
+      error: 'Split payment cash and UPI amounts must equal the total final cost.'
+    };
+  }
+  return { valid: true, splitDetails: { cashAmount: cash, upiAmount: upi } };
+};
+
+/**
  * @desc    Get all screens with current status
  * @route   GET /api/screens
  */
@@ -59,21 +89,58 @@ const startSession = async (req, res, next) => {
       return res.status(400).json({ error: 'Screen is already occupied' });
     }
 
-    const { player, mode, playersCount, duration, cost } = req.body;
+    const { player, mode, playersCount, duration, cost, earlyPayment } = req.body;
     const normalizedMode = normalizeModeName(mode);
+    const parsedDuration = Number(duration) || 30;
+    const estimatedCost = cost !== undefined ? Number(cost) : calculateSessionCost(normalizedMode, parsedDuration, false);
+
+    let prepaidFields = {
+      isPrepaid: false,
+      paidAmount: 0,
+      discountAmount: 0,
+      paymentType: null,
+      splitDetails: { cashAmount: 0, upiAmount: 0 },
+      paidAt: null
+    };
+
+    if (earlyPayment && earlyPayment.isPrepaid) {
+      const paidAmount = Number(earlyPayment.paidAmount);
+      if (!Number.isFinite(paidAmount) || paidAmount < 0) {
+        return res.status(400).json({ error: 'Invalid early payment amount' });
+      }
+      const normalizedPay = normalizePaymentType(earlyPayment.paymentType);
+      const splitCheck = parseSplitBreakdown(normalizedPay, earlyPayment.splitDetails, paidAmount);
+      if (!splitCheck.valid) {
+        return res.status(400).json({ error: splitCheck.error });
+      }
+      const discountAmount =
+        earlyPayment.discountAmount !== undefined
+          ? Math.max(0, Number(earlyPayment.discountAmount) || 0)
+          : Math.max(0, estimatedCost - paidAmount);
+
+      prepaidFields = {
+        isPrepaid: true,
+        paidAmount,
+        discountAmount,
+        paymentType: normalizedPay,
+        splitDetails: splitCheck.splitDetails,
+        paidAt: new Date()
+      };
+    }
 
     const startTime = new Date();
-    const endTime = new Date(startTime.getTime() + duration * 60 * 1000);
+    const endTime = new Date(startTime.getTime() + parsedDuration * 60 * 1000);
 
     screen.status = 'occupied';
     screen.activeSession = {
       player: (player || '').trim() || 'Guest',
       mode: normalizedMode,
       playersCount: playersCount || getPlayersCount(normalizedMode),
-      duration,
-      estimatedCost: cost || calculateSessionCost(normalizedMode, duration, false),
+      duration: parsedDuration,
+      estimatedCost,
       startTime: startTime.toISOString(),
-      endTime: endTime.toISOString()
+      endTime: endTime.toISOString(),
+      ...prepaidFields
     };
 
     await screen.save();
@@ -82,7 +149,7 @@ const startSession = async (req, res, next) => {
 
     sendBackgroundPushNotification({
       title: `Session Started · ${screen.name}`,
-      body: `${screen.activeSession.player} started ${duration}m (${normalizedMode}) on ${screen.name}.`,
+      body: `${screen.activeSession.player} started ${parsedDuration}m (${normalizedMode}) on ${screen.name}.`,
       url: '/screens',
       tag: `session-start-${screenId}`,
     }).catch(() => {});
@@ -93,7 +160,7 @@ const startSession = async (req, res, next) => {
       category: 'screens',
       severity: 'info',
       title: `Started session on ${screen.name} for ${screen.activeSession.player}`,
-      details: `Mode: ${normalizedMode} · Duration: ${duration}m · Est: ₹${screen.activeSession.estimatedCost}`,
+      details: `Mode: ${normalizedMode} · Duration: ${parsedDuration}m · Est: ₹${screen.activeSession.estimatedCost}${prepaidFields.isPrepaid ? ` · Pre-Paid: ₹${prepaidFields.paidAmount} (${prepaidFields.paymentType})` : ''}`,
       targetId: `Screen-${screenId}`,
       targetModel: 'Screen',
     });
@@ -172,6 +239,154 @@ const extendSession = async (req, res, next) => {
 };
 
 /**
+ * @desc    Record early payment on an active session without ending the timer
+ * @route   POST /api/screens/:id/prepay
+ */
+const recordEarlyPayment = async (req, res, next) => {
+  try {
+    const screenId = parseInt(req.params.id, 10);
+
+    if (isNaN(screenId)) {
+      return res.status(400).json({ error: 'Invalid screen ID' });
+    }
+
+    const screen = await Screen.findOne({ screenId });
+
+    if (!screen) {
+      return res.status(404).json({ error: 'Screen not found' });
+    }
+
+    if (screen.status !== 'occupied' || !screen.activeSession) {
+      return res.status(400).json({ error: 'No active session to record early payment' });
+    }
+
+    const { finalCost, discountAmount, paymentType, splitDetails } = req.body;
+    const finalAmount =
+      finalCost !== undefined
+        ? Number(finalCost)
+        : Number(screen.activeSession.estimatedCost || 0);
+
+    if (!Number.isFinite(finalAmount) || finalAmount < 0) {
+      return res.status(400).json({ error: 'Invalid payment amount' });
+    }
+
+    const normalizedPayment = normalizePaymentType(paymentType);
+    const splitCheck = parseSplitBreakdown(normalizedPayment, splitDetails, finalAmount);
+    if (!splitCheck.valid) {
+      return res.status(400).json({ error: splitCheck.error });
+    }
+
+    const computedDiscount =
+      discountAmount !== undefined
+        ? Math.max(0, Number(discountAmount) || 0)
+        : Math.max(0, Number(screen.activeSession.estimatedCost || 0) - finalAmount);
+
+    screen.activeSession.isPrepaid = true;
+    screen.activeSession.paidAmount = finalAmount;
+    screen.activeSession.discountAmount = computedDiscount;
+    screen.activeSession.paymentType = normalizedPayment;
+    screen.activeSession.splitDetails = splitCheck.splitDetails;
+    screen.activeSession.paidAt = new Date();
+
+    await screen.save();
+
+    getIO().emit('screen_updated', screen);
+
+    logAppEvent({
+      req,
+      action: 'STATION_EARLY_PAYMENT',
+      category: 'screens',
+      severity: 'success',
+      title: `Early payment received on ${screen.name} (${screen.activeSession.player})`,
+      details: `Received ₹${finalAmount} via ${normalizedPayment}${computedDiscount > 0 ? ` · Discount: ₹${computedDiscount}` : ''} · Est: ₹${screen.activeSession.estimatedCost}`,
+      targetId: `Screen-${screenId}`,
+      targetModel: 'Screen',
+      metadata: {
+        screenId,
+        player: screen.activeSession.player,
+        paidAmount: finalAmount,
+        discountAmount: computedDiscount,
+        paymentType: normalizedPayment,
+        splitDetails: splitCheck.splitDetails
+      }
+    });
+
+    res.json({
+      message: 'Early payment recorded successfully',
+      screen
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Cancel / undo a mistakenly started session without logging revenue
+ * @route   POST /api/screens/:id/cancel
+ */
+const cancelSession = async (req, res, next) => {
+  try {
+    const screenId = parseInt(req.params.id, 10);
+
+    if (isNaN(screenId)) {
+      return res.status(400).json({ error: 'Invalid screen ID' });
+    }
+
+    const screen = await Screen.findOne({ screenId });
+
+    if (!screen) {
+      return res.status(404).json({ error: 'Screen not found' });
+    }
+
+    if (screen.status !== 'occupied' || !screen.activeSession) {
+      return res.status(400).json({ error: 'No active session to cancel' });
+    }
+
+    const cancelledSession = screen.activeSession.toObject
+      ? screen.activeSession.toObject()
+      : { ...screen.activeSession };
+
+    const reason = (req.body?.reason || '').trim() || 'Started by mistake';
+
+    screen.status = 'available';
+    screen.activeSession = null;
+    await screen.save();
+
+    // Broadcast cancellation event before screen_updated so clients show "Cancelled" instead of "Checkout"
+    getIO().emit('screen_session_cancelled', {
+      screenId,
+      name: screen.name,
+      player: cancelledSession.player,
+      reason
+    });
+    getIO().emit('screen_updated', screen);
+
+    logAppEvent({
+      req,
+      action: 'STATION_SESSION_CANCELLED',
+      category: 'screens',
+      severity: 'warning',
+      title: `Cancelled session on ${screen.name} (${cancelledSession.player})`,
+      details: `Mode: ${cancelledSession.mode} · Duration: ${cancelledSession.duration}m · Reason: ${reason}${cancelledSession.isPrepaid ? ` · Was Prepaid: ₹${cancelledSession.paidAmount}` : ''}`,
+      targetId: `Screen-${screenId}`,
+      targetModel: 'Screen',
+      metadata: {
+        screenId,
+        reason,
+        cancelledSession
+      }
+    });
+
+    res.json({
+      message: 'Session cancelled successfully',
+      screen
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
  * @desc    Checkout a session and log the transaction
  * @route   POST /api/screens/:id/checkout
  */
@@ -200,32 +415,24 @@ const checkoutSession = async (req, res, next) => {
 
     const { finalCost, paymentType, splitDetails } = req.body;
 
-    let normalizedPayment = 'Cash';
-    if (paymentType) {
-      const lower = paymentType.toLowerCase();
-      if (lower.includes('split')) {
-        normalizedPayment = 'Split';
-      } else if (lower.includes('upi') || lower.includes('gpay')) {
-        normalizedPayment = 'UPI';
-      } else if (lower.includes('card')) {
-        normalizedPayment = 'Card';
-      } else {
-        normalizedPayment = paymentType;
-      }
+    const effectivePaymentInput = paymentType || activeSessionData.paymentType || 'Cash';
+    const normalizedPayment = normalizePaymentType(effectivePaymentInput);
+
+    const defaultCost = activeSessionData.isPrepaid
+      ? Number(activeSessionData.paidAmount || 0)
+      : Number(activeSessionData.estimatedCost || 0);
+    const finalAmount = finalCost !== undefined ? Number(finalCost) : defaultCost;
+
+    if (!Number.isFinite(finalAmount) || finalAmount < 0) {
+      return res.status(400).json({ error: 'Invalid final cost' });
     }
 
-    const finalAmount = finalCost !== undefined ? Number(finalCost) : Number(activeSessionData.estimatedCost);
-
-    // Validate Split amounts if payment is Split
-    let parsedSplitDetails = { cashAmount: 0, upiAmount: 0 };
-    if (normalizedPayment === 'Split') {
-      const cash = Number(splitDetails?.cashAmount || 0);
-      const upi = Number(splitDetails?.upiAmount || 0);
-      if (cash + upi !== finalAmount) {
-        return res.status(400).json({ error: 'Split payment cash and UPI amounts must equal the total final cost.' });
-      }
-      parsedSplitDetails = { cashAmount: cash, upiAmount: upi };
+    const effectiveSplit = splitDetails || activeSessionData.splitDetails;
+    const splitCheck = parseSplitBreakdown(normalizedPayment, effectiveSplit, finalAmount);
+    if (!splitCheck.valid) {
+      return res.status(400).json({ error: splitCheck.error });
     }
+    const parsedSplitDetails = splitCheck.splitDetails;
 
     const logId = await getNextLogId();
 
@@ -309,5 +516,7 @@ module.exports = {
   getScreens,
   startSession,
   extendSession,
-  checkoutSession
+  checkoutSession,
+  cancelSession,
+  recordEarlyPayment
 };

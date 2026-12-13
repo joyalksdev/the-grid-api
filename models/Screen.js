@@ -33,6 +33,31 @@ const sessionSchema = new mongoose.Schema({
   endTime: {
     type: Date,
     required: true
+  },
+  isPrepaid: {
+    type: Boolean,
+    default: false
+  },
+  paidAmount: {
+    type: Number,
+    default: 0
+  },
+  discountAmount: {
+    type: Number,
+    default: 0
+  },
+  paymentType: {
+    type: String,
+    enum: ['Cash', 'UPI', 'Card', 'Split', null],
+    default: null
+  },
+  splitDetails: {
+    cashAmount: { type: Number, default: 0 },
+    upiAmount: { type: Number, default: 0 }
+  },
+  paidAt: {
+    type: Date,
+    default: null
   }
 }, { _id: false });
 

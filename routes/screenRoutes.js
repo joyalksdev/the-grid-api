@@ -8,7 +8,9 @@ const {
   getScreens,
   startSession,
   extendSession,
-  checkoutSession
+  checkoutSession,
+  cancelSession,
+  recordEarlyPayment
 } = require('../controllers/screenController');
 const { protect } = require('../middleware/authMiddleware');
 
@@ -28,9 +30,21 @@ router.post('/:id/start', startSession);
 
 /**
  * @route   POST /api/screens/:id/extend
- * @desc    Extend an existing session by 30 minutes
+ * @desc    Extend an existing session
  */
 router.post('/:id/extend', extendSession);
+
+/**
+ * @route   POST /api/screens/:id/prepay
+ * @desc    Record early payment on an active session without ending the timer
+ */
+router.post('/:id/prepay', recordEarlyPayment);
+
+/**
+ * @route   POST /api/screens/:id/cancel
+ * @desc    Cancel / undo a mistakenly started session without logging revenue
+ */
+router.post('/:id/cancel', cancelSession);
 
 /**
  * @route   POST /api/screens/:id/checkout
