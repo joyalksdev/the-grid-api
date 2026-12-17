@@ -206,7 +206,7 @@ const getDynamicManifest = async (req, res) => {
         : '#05070E';
 
     const manifest = {
-      name: `${brand.appName} — Console`,
+      name: `${brand.appName} | Console`,
       short_name: brand.shortName || 'The Grid',
       description: 'Private Lounge Operations Console',
       start_url: `${origin}/`,

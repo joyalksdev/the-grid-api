@@ -332,6 +332,24 @@ const unsubscribePush = async (req, res) => {
   }
 };
 
+// @desc    Send a test Web Push alert to the current user's subscribed devices
+// @route   POST /api/notifications/test-push
+const sendTestPush = async (req, res) => {
+  try {
+    const result = await sendBackgroundPushNotification({
+      title: 'The Grid · Test Push Alert',
+      body: `Notifications are active for ${req.user?.name || req.user?.username || 'your device'}.`,
+      url: '/',
+      tag: `test-push-${Date.now()}`,
+      priority: 'important',
+      targetUserIds: [req.user._id],
+    });
+    res.json({ ok: true, sent: result?.sent || 0 });
+  } catch (error) {
+    res.status(500).json({ error: 'Failed to send test push notification' });
+  }
+};
+
 module.exports = {
   createAndEmitNotification,
   getNotifications,
@@ -343,4 +361,5 @@ module.exports = {
   getPushPublicKey,
   subscribePush,
   unsubscribePush,
+  sendTestPush,
 };

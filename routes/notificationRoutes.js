@@ -12,6 +12,7 @@ const {
   getPushPublicKey,
   subscribePush,
   unsubscribePush,
+  sendTestPush,
 } = require('../controllers/notificationController');
 
 router.use(protect);
@@ -19,6 +20,7 @@ router.use(protect);
 router.get('/push-key', getPushPublicKey);
 router.post('/push-subscribe', subscribePush);
 router.post('/push-unsubscribe', unsubscribePush);
+router.post('/test-push', sendTestPush);
 
 router.get('/', getNotifications);
 router.post('/', authorizeRoles('admin', 'owner'), createNotification);

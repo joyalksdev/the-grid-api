@@ -21,8 +21,24 @@ async function getActivePushIconUrl() {
     const brand = await BrandSettings.findOne({ key: 'default' })
       .select('appIconUrl logoUrl faviconUrl')
       .lean();
-    const resolved =
+    let resolved =
       brand?.appIconUrl || brand?.logoUrl || brand?.faviconUrl || '/logo.png';
+
+    // Android NotificationManager cannot render SVG or inline SVG data URIs
+    if (resolved.startsWith('data:image/svg')) {
+      resolved = '/logo.png';
+    } else if (
+      resolved.includes('res.cloudinary.com') &&
+      resolved.includes('/image/upload/')
+    ) {
+      resolved = resolved.replace(
+        '/image/upload/',
+        '/image/upload/w_192,h_192,c_fit,f_png/'
+      );
+    } else if (/\.svg(\?|$)/i.test(resolved)) {
+      resolved = '/logo.png';
+    }
+
     brandIconCache = { url: resolved, expiresAt: now + 60 * 1000 };
     return resolved;
   } catch {
@@ -162,8 +178,12 @@ async function sendBackgroundPushNotification({
           );
           sent += 1;
         } catch (err) {
-          // 404 or 410 means the subscription expired or was revoked on the device
-          if (err.statusCode === 404 || err.statusCode === 410) {
+          // 404/410 = expired/revoked; 400/401/403 = VAPID key mismatch or invalid FCM token
+          console.warn(
+            `[webPushService] Delivery failed (${err.statusCode || 'err'}) for ${sub.platform || 'device'}:`,
+            err.body || err.message
+          );
+          if ([400, 401, 403, 404, 410].includes(err.statusCode)) {
             await PushSubscription.deleteOne({ _id: sub._id }).catch(() => {});
           }
         }
